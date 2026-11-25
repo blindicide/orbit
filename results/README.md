@@ -3,6 +3,16 @@
 This index points to local archives. Generated campaigns, binaries, and wheels
 are kept outside Git; the linked archives are not present in a fresh checkout.
 
+[ORBIT 1.3.0 versus 1.2.0](release-v1.3.0-20261125T151311Z/comparison.md).
+Guest and ORBIT instruction counts were unchanged. `stream` cache lookups fell
+from 8,455 to 27.
+
+- Block-linking trials: [first pass](release-v1.3.0-links-on-20261125T151005Z-1/comparison.md),
+  [second pass](release-v1.3.0-links-on-20261125T151015Z-2/comparison.md)
+- [Same-source Rust `stream` with links off/on](link-ablation-v1.3.0-20261125T151136Z/comparison.md)
+- [Shadow branch-predictor accuracy](campaign-branch-prediction-20261125T150406Z/comparison.md)
+- [Offline-built 1.3.0 wheel](wheel-v1.3.0-20261125T151230Z/orbit_isa-1.3.0-py3-none-any.whl)
+
 [ORBIT 1.2.0 versus 1.1.0](release-v1.2.0-20261125T083919Z/comparison.md)
 
 24 measured fresh-process runs. Branch lowering reduces ORBIT steps by 8.1% on

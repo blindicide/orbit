@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0
+
+- Enable guarded cached successor links by default in optimized guest mode; use
+  `--no-link-blocks` to disable them.
+- Add opt-in static and two-bit branch profiling with
+  `orbit explain --predict-branches`. This does not add speculation or change
+  the native ISA or execution engines.
+
 ## 1.2.0
 
 - Add `orbit cc`, a freestanding Linux x86-64 starter workflow, and a stats

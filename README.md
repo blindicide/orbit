@@ -3,7 +3,7 @@
 **Objectively Reduced Binary Instruction Table** — a theoretical modern 64-bit
 CPU, validated through emulation and an x86-64 software translation layer.
 
-ORBIT **1.2.0** retains the [frozen 1.0 scalar ISA](docs/ISA-1.0.md) and comes with a native assembler,
+ORBIT **1.3.0** retains the [frozen 1.0 scalar ISA](docs/ISA-1.0.md) and comes with a native assembler,
 disassembler, and interpreter. Separately, existing GCC/Clang can compile supported
 freestanding guests to x86-64. The translator emits actual
 ORBIT instruction bytes, and the reference interpreter executes those bytes.
@@ -163,6 +163,12 @@ counted separately because their direction can't be inferred from the next PC.
 This is a shadow predictor: it neither executes speculatively nor speeds up the
 guest or measures the host CPU's branch predictor.
 
+Optimized mode uses cached block links by default. Once a block commits, ORBIT
+can reuse its first resolved successor if the actual guest PC matches, avoiding
+a translation-cache lookup. Each link is specific to the predecessor's flag
+representation; budgets, syscalls and rollback still apply block by block.
+Use `run --no-link-blocks` or `explain --no-link-blocks` to disable linking.
+
 ## Optional Rust execution engine
 
 Python is still the default and the correctness reference. On Linux x86-64 with
@@ -193,7 +199,7 @@ and translated output against independent oracles, and saves process times,
 pipeline phases, instruction counts, and source hashes locally:
 
 ```sh
-python3 -B tools/bench_release.py v1.1.0 --output results/release-v1.2.0-NEW
+python3 -B tools/bench_release.py v1.2.0 --output results/release-v1.3.0-NEW
 ```
 
 The release benchmark is a quick regression check, not a replacement for the
@@ -274,8 +280,9 @@ the comparison table from those records; it rejects inconsistent outcomes.
 `*-lazy.json`, and `*-optimized.json` files and regenerate the comparison.
 
 Stats schema 2 separately records block dispatches, cache lookups/hits, and emitted flag
-evaluation sites in executed blocks (including both CL shift paths). Guest instruction
-counts remain comparable across modes. RSS high-water
+evaluation sites in executed blocks (including both CL shift paths). `link_hits` counts
+dispatch lookups avoided by following a link. Guest instruction counts remain comparable
+across modes. RSS high-water
 marks are also recorded on Linux/macOS (whole process, not a pipeline-only delta).
 
 ## Tests
