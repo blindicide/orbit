@@ -38,7 +38,7 @@ def launch(cmd, *, cwd=ROOT, env=None):
     return proc, wall, cpu_delta(cpu_start, cpu_usage(children=True))
 
 
-def compare(out, previous, work, rounds):
+def compare(out, previous, work, rounds, candidate_link_args=()):
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=ROOT)
 
@@ -83,13 +83,15 @@ def compare(out, previous, work, rounds):
                 for label in labels:
                     cmd = [sys.executable, "-E", "-B", "-m", "orbit", "run", str(elf), "--mode", "optimized",
                            "--engine", engine, "--stats-json"]
+                    if label == "candidate":
+                        cmd.extend(candidate_link_args)
                     child, wall, cpu = launch(cmd, cwd=versions[label],
                                               env={**os.environ, "ORBIT_RUST_LIB": builds[label]["library"]})
                     stderr, sep, raw = child.stderr.rpartition(b"\n" + STATS_PREFIX.encode())
                     if not sep or (child.returncode, child.stdout, stderr) != (0, oracle, b""):
                         raise RuntimeError(f"{label}/{engine}/{name} failed: {child.stderr!r}")
                     stats = json.loads(raw)
-                    stable = tuple(stats[k] for k in COUNTERS)
+                    stable = tuple(stats[k] for k in COUNTERS) + (stats.get("link_hits", 0),)
                     if stable != expected_counts.setdefault(label, stable):
                         raise RuntimeError(f"nondeterministic counters for {label}/{name}")
                     if stats["guest_instructions"] != next(iter(expected_counts.values()))[0]:
@@ -102,15 +104,16 @@ def compare(out, previous, work, rounds):
             "platform": platform.platform(), "affinity": sorted(os.sched_getaffinity(0)), "python": sys.version,
             "rustc": subprocess.check_output(["rustc", "-Vv"], text=True),
             "gcc": subprocess.check_output(["gcc", "--version"], text=True),
-            "rust_builds": builds, "rounds": rounds, "workloads": results}
+            "rust_builds": builds, "rounds": rounds, "candidate_link_args": list(candidate_link_args),
+            "workloads": results}
 
 
 def summarize(report):
     lines = ["# Quick release comparison", "",
              f"Baseline: `{report['previous_commit'][:12]}`. {report['rounds']} paired samples per cell; "
              "one warmup per version and engine. Timings are medians.", "",
-             "| Workload | Engine | Previous wall ms | Candidate wall ms | Wall change | Previous exec ms | Candidate exec ms | ORBIT steps prev → candidate |",
-             "|---|---|---:|---:|---:|---:|---:|---:|"]
+             "| Workload | Engine | Previous wall ms | Candidate wall ms | Wall change | Previous exec ms | Candidate exec ms | ORBIT steps prev → candidate | Cache lookups prev → candidate |",
+             "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
     for name, data in report["workloads"].items():
         for engine in ENGINES:
             cells = []
@@ -118,10 +121,10 @@ def summarize(report):
                 rows = [r for r in data["samples"] if r["version"] == version and r["engine"] == engine and not r["warmup"]]
                 cells.append((statistics.median(r["wall_ns"] for r in rows) / 1e6,
                               statistics.median(r["stats"]["timings"]["execution_ns"] for r in rows) / 1e6,
-                              rows[0]["stats"]["orbit_instructions"]))
+                              rows[0]["stats"]["orbit_instructions"], rows[0]["stats"]["cache_lookups"]))
             a, b = cells
             lines.append(f"| {name} | {engine} | {a[0]:.2f} | {b[0]:.2f} | {b[0]/a[0]-1:+.1%} | "
-                         f"{a[1]:.2f} | {b[1]:.2f} | {a[2]:,} → {b[2]:,} |")
+                         f"{a[1]:.2f} | {b[1]:.2f} | {a[2]:,} → {b[2]:,} | {a[3]:,} → {b[3]:,} |")
     return "\n".join(lines) + "\n"
 
 
@@ -130,13 +133,15 @@ def main():
     parser.add_argument("previous", help="Git tag or commit for the previous release")
     parser.add_argument("--output", required=True, type=Path, help="new report directory")
     parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--candidate-links", choices=("on", "off"), help="override block linking for the candidate only")
     args = parser.parse_args()
     if not 1 <= args.rounds <= 10 or (platform.system(), platform.machine()) != ("Linux", "x86_64"):
         parser.error("requires Linux x86-64 and 1–10 rounds")
     out = args.output.resolve()
     out.mkdir()
     with tempfile.TemporaryDirectory(prefix="orbit-release-", dir=out) as tmp:
-        report = compare(out, args.previous, Path(tmp), args.rounds)
+        flags = {"on": ("--link-blocks",), "off": ("--no-link-blocks",)}
+        report = compare(out, args.previous, Path(tmp), args.rounds, flags.get(args.candidate_links, ()))
     (out / "results.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     (out / "comparison.md").write_text(summarize(report))
     print(summarize(report), end="")
