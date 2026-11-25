@@ -3,14 +3,14 @@
 **Objectively Reduced Binary Instruction Table** — a theoretical modern 64-bit
 CPU, validated through emulation and an x86-64 software translation layer.
 
-ORBIT **1.0.0** freezes the mandatory scalar ISA and comes with a native assembler,
+ORBIT **1.1.0** retains the [frozen 1.0 scalar ISA](docs/ISA-1.0.md) and comes with a native assembler,
 disassembler, and interpreter. Separately, existing GCC/Clang can compile supported
 freestanding guests to x86-64. The translator emits actual
 ORBIT instruction bytes, and the reference interpreter executes those bytes.
 No native ORBIT GCC backend is required, and guest arithmetic is not delegated to
 the host's x86 execution engine.
 
-## What 1.0 freezes
+## Compatibility
 
 - **31 mandatory native opcodes.** The original 22 encodings are unchanged. The
   base adds signed/unsigned division and remainder, scaled indexed address
@@ -99,7 +99,36 @@ python3 -m orbit run /tmp/opencode/orbit-weighted16 | od -An -tx1
 ```
 
 Expected bytes: `4b 07 00 00` (1867 in little-endian), guest exit status 0. The
-tuning option steers the tested Clang away from `INC`, which is outside the profile.
+tuning option is retained for reproducing the original fixture bytes. ORBIT 1.1
+supports `INC` and tests this fixture with both compilers without that tuning.
+
+### Arguments, stdin, and translation diagnostics
+
+The freestanding [byte filter](examples/filter.c) removes a byte named by its
+first argument. The example has its own entry shim; no C runtime is needed.
+
+```sh
+gcc -O2 -ffreestanding -fno-pie -nostdlib -static -fno-stack-protector \
+    -fcf-protection=none -fno-unroll-loops -fno-tree-vectorize \
+    -fno-asynchronous-unwind-tables -Wl,--build-id=none \
+    examples/filter.c examples/filter-start.S -o /tmp/opencode/orbit-filter
+printf 'a-b-c\n' | python3 -m orbit run /tmp/opencode/orbit-filter --arg=- --stdin
+printf 'a-b-c\n' | python3 -m orbit explain /tmp/opencode/orbit-filter --arg=- --stdin --json
+```
+
+For Clang, use `clang` and replace `-fno-tree-vectorize` with
+`-fno-vectorize -fno-slp-vectorize`. The first command that runs the guest prints
+`abc`. Repeat `--arg=VALUE` for extra arguments; `--argv0` can override the guest
+program name. Without either flag, the existing `argc=0` default remains.
+`--stdin` buffers host stdin to EOF (max 1 MiB) before running the guest; without it
+guest stdin starts at EOF. It isn't interactive and does not grant guest file access.
+
+`explain` runs the guest with the same limits, mode and engine as `run`. It shows
+decoded x86 beside the actual emitted ORBIT blocks and reports counts for
+successful block executions. Failure reports include the guest PC and bytes read
+by the decoder when available. Guest stdout and stderr are included in the report
+(hex in JSON), not mixed into the diagnostic stream. A runtime failure returns 2;
+otherwise the command returns the guest's exit status. Use ordinary `run` for timing.
 
 ## Optional Rust execution engine
 
@@ -123,6 +152,19 @@ guest profile. Use only a trusted local library; it runs inside the Python proce
 The library is not bundled or needed when running the Python engine.
 
 ## Benchmark
+
+Before each version bump is tagged, run the short release comparison against the
+previous tag. It times two scaled scalar workloads, with one warmup and three
+alternating pairs per engine. It builds both Rust libraries offline, checks native
+and translated output against independent oracles, and saves process times,
+pipeline phases, instruction counts, and source hashes locally:
+
+```sh
+python3 -B tools/bench_release.py v1.0.0 --output results/release-v1.1.0-NEW
+```
+
+The release benchmark is a quick regression check, not a replacement for the
+full campaign. Small timing differences need more samples before drawing conclusions.
 
 ```sh
 python3 -m orbit bench /tmp/opencode/orbit-sum --runs 7 --warmup 1
