@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Add `orbit trace` with bounded committed x86 history, register changes, and
+  precise fault locations. `trace` and `explain` resolve ELF function symbols
+  when present.
+- Add a freestanding stdin-only `wc` demo and support the 64-bit unsigned x86
+  `MUL` form emitted by the compilers. No new mandatory native opcodes.
+- Introduce ORBIT-SXS (SHA eXtension set), four SHA-256 helpers explicitly
+  enabled with `--ext sxs` in the native tools and supported by both engines.
+
 ## 1.3.0
 
 - Enable guarded cached successor links by default in optimized guest mode; use

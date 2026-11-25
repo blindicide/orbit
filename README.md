@@ -3,7 +3,7 @@
 **Objectively Reduced Binary Instruction Table** — a theoretical modern 64-bit
 CPU, validated through emulation and an x86-64 software translation layer.
 
-ORBIT **1.3.0** retains the [frozen 1.0 scalar ISA](docs/ISA-1.0.md) and comes with a native assembler,
+ORBIT retains the [frozen 1.0 scalar ISA](docs/ISA-1.0.md) and comes with a native assembler,
 disassembler, and interpreter. Separately, existing GCC/Clang can compile supported
 freestanding guests to x86-64. The translator emits actual
 ORBIT instruction bytes, and the reference interpreter executes those bytes.
@@ -33,6 +33,22 @@ python3 -m orbit native /tmp/opencode/checksum.bin
 
 `native` returns JSON at `TRAP`. The checksum example runs 52 instructions and
 leaves sum 34 in `r6`, quotient 3 in `r9`, and remainder 4 in `r10`.
+
+### Optional ORBIT-SXS
+
+[ORBIT-SXS (SHA eXtension set)](docs/ISA-SXS-1.0.md) provides four register-only
+SHA-256 helpers: two for the rounds and two for the message schedule. They are
+not a full hash implementation. The base decoder still rejects these encodings.
+
+```sh
+python3 -m orbit asm --ext sxs examples/sxs.orb -o /tmp/opencode/sxs.bin
+python3 -m orbit disasm --ext sxs /tmp/opencode/sxs.bin
+python3 -m orbit native --ext sxs /tmp/opencode/sxs.bin
+```
+
+Use `--ext sxs` at each step. The example leaves the four results in `r1`–`r4`.
+With `--engine rust`, rebuild the library for SXS support; an older library still
+runs base programs. The freestanding x86 workflow does not emit SXS instructions.
 
 ## Run x86-64 guests
 
@@ -118,6 +134,17 @@ It reads up to 65,536 signed 32-bit decimal integers separated by ASCII whitespa
 the average toward zero. Empty input prints `count=0`; invalid input reports an
 error and exits 1. The same ELF runs directly on Linux x86-64 or with `--engine rust`.
 
+The stdin-only [`wc` demo](examples/wc.c) prints lines, words, and bytes, in that
+order. It counts newline bytes and splits words on the six ASCII whitespace
+characters, even when a word crosses a buffer refill. Large inputs can require
+higher `--max-guest-steps` and `--max-orbit-steps` budgets.
+
+```sh
+python3 -m orbit cc --compiler clang -O2 examples/wc.c -o /tmp/orbit-wc
+printf 'one two\nthree\n' | python3 -m orbit run --stdin /tmp/orbit-wc
+# 2 3 14
+```
+
 The startup shim calls `int main(int argc, char **argv)` and uses the return
 value as the exit status. `#include "orbit.h"` provides `puts()` (0 on success,
 -1 on error), `orbit_getchar()` (a byte, `ORBIT_EOF`, or `ORBIT_IO_ERROR`), and
@@ -154,6 +181,20 @@ by the decoder when available. Guest stdout and stderr are included in the repor
 (hex in JSON), not mixed into the diagnostic stream. A runtime failure returns 2;
 otherwise the command returns the guest's exit status. Use ordinary `run` for timing.
 
+`trace` shows the last N committed x86 instructions (16 by default, 1–4096
+allowed), their next PCs, and changes to general-purpose registers. The faulting
+instruction is reported separately, with the decoded form when available. Trace
+uses single-instruction commits in every mode, so its ORBIT step counts and
+performance can differ from `run`. `--json` retains numeric PCs and the captured
+guest output. `explain` and `trace` show `function+offset` when ELF function symbols
+are usable and hex addresses otherwise; they do not require DWARF.
+
+```sh
+python3 -m orbit cc examples/trace_fault.c -o /tmp/orbit-fault
+python3 -m orbit trace --last 4 /tmp/orbit-fault
+# stopped at x86 read_word+0x0 [8b07] mov.32 rax, [rdi]: r access fault at 0x1000
+```
+
 `python3 -m orbit explain PROGRAM --predict-branches --json` scores two predictors
 on committed guest conditional branches: a static backward-taken/forward-not-taken
 rule (including self-loops as taken), and a two-bit saturating counter per guest
@@ -186,8 +227,9 @@ python3 -m unittest tests.test_rust_engine -v
 `--engine rust` is independent of the x86 translation mode. It replaces only
 the ORBIT fetch/decode/execute loop, not the loader, translator, dispatcher, or
 Linux service shim. Rust reads the same bytecode and returns pending stores to
-Python for commit or rollback. There is no JIT and no change to the ISA or x86
-guest profile. Use only a trusted local library; it runs inside the Python process.
+Python for commit or rollback. There is no JIT; the engine choice does not change
+the selected ISA or x86 guest profile. Use only a trusted local library; it runs
+inside the Python process.
 The library is not bundled or needed when running the Python engine.
 
 ## Benchmark
@@ -300,6 +342,7 @@ are explicitly skipped when the host/compiler prerequisites are absent.
 
 ## Design and limits
 
+- [Future ideas](docs/plans/future-ideas.md): unassigned experiments and features.
 - [ORBIT 1.0 ISA](docs/ISA-1.0.md): normative native encoding and semantics.
 - [Native flat-image profile](docs/FLAT-IMAGE-1.0.md): assembly and execution contract.
 - [x86-64 guest profile](docs/X86-64-PROFILE.md): translation modes, supported forms and limits.
