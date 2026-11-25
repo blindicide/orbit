@@ -186,6 +186,8 @@ def decode_x86(fetch, ip):
         return ins(byte_accumulator[opcode], Reg(0), Imm(r.byte()), bits=8)
     if opcode in (0xf6, 0xf7):
         _, rm, group = modrm(r, rex)
+        if opcode == 0xf7 and width == 64 and not word_prefix and group == 4:
+            return ins("mul", source=rm)
         if opcode == 0xf7 and width == 32 and group in (6, 7):
             return ins("div" if group == 6 else "idiv", source=rm)
         if opcode == 0xf7 and width in (32, 64) and group == 3:

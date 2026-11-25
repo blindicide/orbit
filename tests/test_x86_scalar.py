@@ -57,10 +57,15 @@ class ScalarDecoderTests(unittest.TestCase):
                 self.assertEqual((ins.name, ins.width, ins.destination, ins.source, ins.immediate, ins.end),
                                  ("imul", width, Reg(dest), Reg(src), immediate, len(bytes.fromhex(code))))
 
+    def test_unsigned_mul64_forms(self):
+        for code, source in (("48 f7 e1", Reg(1)), ("49 f7 20", Address(8))):
+            ins = instruction(code)
+            self.assertEqual((ins.name, ins.width, ins.source), ("mul", 64, source))
+
     def test_unsupported_multiply_and_extension_forms(self):
         unsupported = ("66 0f af c1", "69 01 02 00 00 00",
                        "48 6b 01 02", "66 6b c1 02", "66 69 c1 02 00", "f7 e9", "48 f7 e9",
-                       "f7 e1", "48 f7 e1", "66 0f be c1", "66 0f bf c1",
+                       "f7 e1", "66 48 f7 e1", "66 0f be c1", "66 0f bf c1",
                        "66 0f b7 c1", "63 c1", "40 63 c1", "f0 0f af c1", "48 48 63 c1")
         for code in unsupported:
             with self.subTest(code=code), self.assertRaises(DecodeError):

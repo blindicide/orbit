@@ -53,7 +53,7 @@ branch: the nonzero path computes new flags, and the zero path preserves or
 materializes the previous flags. Immediate shifts with nonzero masked counts
 retain demand-driven flag evaluation.
 
-All modes choose AF=0 for logical operations, and PF=AF=ZF=SF=0 for IMUL, where x86
+All modes choose AF=0 for logical operations, and PF=AF=ZF=SF=0 for MUL and IMUL, where x86
 leaves those flags undefined. IMUL defines CF=OF according to signed overflow.
 Undefined flags are not compared to incidental hardware values in native tests.
 Other unsupported
@@ -115,8 +115,12 @@ FS/GS, LOCK, and repeated prefixes are not supported.
   full product to the sign extension of its low 32 bits. At 64 bits it compares
   MULHS to the sign mask of the low product from MUL. Lazy modes defer this high-half
   calculation until a CF/OF consumer needs it and use saved, not current, operands.
-  Immediate IMUL with a memory source, 16-bit forms, and one-operand MUL/IMUL
-  remain unsupported.
+   Immediate IMUL with a memory source, 16-bit forms, and one-operand IMUL
+   remain unsupported.
+- Unsigned 64-bit MUL (`REX.W F7 /4`) reads the register or memory operand and
+  multiplies it by RAX. ORBIT uses MUL and MULHU to write the low half to RAX
+  and the high half to RDX. CF=OF=1 iff the high half is nonzero. An unreadable
+  memory operand faults before either register changes. Other widths are unsupported.
 - DIV and IDIV (`F7 /6` and `/7`), 32-bit register or memory divisor only.
   Divide the full EDX:EAX dividend; write the quotient to EAX and remainder to
   EDX, clearing the upper halves. Signed division truncates toward zero with

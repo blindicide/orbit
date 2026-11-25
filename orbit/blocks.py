@@ -9,7 +9,8 @@ from dataclasses import dataclass, field, replace
 from .isa import Op
 from .translate import (AF, CF, OF, PF, RIP, SF, SYSCALL, YIELD, ZF,
                         DIVIDES, SHIFTS, STATUS, Builder, address, cdq, condition, conditional_move,
-                        divide, extend_move, materialize_rflags, multiply, multiply_overflow, negate, parity,
+                        divide, extend_move, materialize_rflags, multiply, multiply_overflow, multiply_unsigned,
+                        negate, parity,
                         read, shift, shift_count, shift_flag, shift_flags, write)
 from .x86 import Address
 
@@ -228,7 +229,9 @@ def conditional_shift_flags(b, i, source):
 
 
 def writes_flags(i):
-    return i.name in DIVIDES or (i.name in WRITERS and (i.name not in SHIFTS or shift_count(i) != 0))
+    return i.name == "mul" or i.name in DIVIDES or (
+        i.name in WRITERS and (i.name not in SHIFTS or shift_count(i) != 0)
+    )
 
 
 def live_flag_writers(instructions):
@@ -273,6 +276,10 @@ def translate_block(instructions, native_base, incoming_flags):
         elif name in DIVIDES:
             divide(b, i)
             pending = None  # Deterministic zero for undefined x86 status flags.
+        elif name == "mul":
+            multiply_unsigned(b, i)
+            pending = EXPLICIT  # High half is already required by the instruction.
+            evaluations += 6
         elif name == "lea":
             address(b, i.source, i.end)
             write(b, i.destination, 22, width, i.end)

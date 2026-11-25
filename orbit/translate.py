@@ -225,6 +225,18 @@ def shift_flags(b, i):
         shift_flag(b, i.name, i.width, 16, 17, 18, flag, flag)
 
 
+def multiply_unsigned(b, i):
+    # Read the operand first, even if it aliases RAX or RDX or faults in memory.
+    read(b, i.source, 17, 64, i.end)
+    b.emit(Op.MULHU, 2, 0, 17)
+    b.emit(Op.MUL, 0, 0, 17)
+    b.constant(19, 0)
+    b.emit(Op.LTU, CF, 19, 2)
+    b.emit(Op.MOV, OF, CF)
+    for flag in (PF, AF, ZF, SF):
+        b.constant(flag, 0)  # Undefined on x86 MUL.
+
+
 def flags(b, name, width):
     """Inputs r16/r17, result r18. Only r19..r21 are scratch here."""
     if name == "imul":
@@ -312,6 +324,8 @@ def translate(instruction, native_base):
         divide(b, i)
         for flag in STATUS:
             b.constant(flag, 0)  # x86 leaves arithmetic status undefined.
+    elif name == "mul":
+        multiply_unsigned(b, i)
     elif name == "imul":
         multiply(b, i)
         flags(b, name, width)
