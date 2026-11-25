@@ -144,6 +144,33 @@ def lazy_condition(b, source, code):
     return evaluations, source
 
 
+def lazy_branch(b, source, i):
+    needed = required_flags(i.condition)
+    if source is not None and len(needed) == 1:
+        # Branch directly on the single flag. For an inverted condition,
+        # a set flag skips the target write and keeps the fallthrough RIP.
+        evaluations = 0
+        register = needed[0]
+        if source != EXPLICIT:
+            source, registers, evaluations = ensure_flags(b, source, needed)
+            register = registers[register]
+        inverted = bool(i.condition & 1)
+    else:
+        evaluations, source = lazy_condition(b, source, i.condition)
+        register, inverted = 16, False
+
+    offset = len(b.code)
+    b.emit(Op.JNZ, register)
+    if inverted:
+        b.constant(RIP, i.target)
+        b.patch_jump(offset, Op.JNZ, register)
+    else:
+        b.emit(Op.TRAP, immediate=YIELD)
+        b.patch_jump(offset, Op.JNZ, register)
+        b.constant(RIP, i.target)
+    return evaluations, source
+
+
 def lazy_rflags(b, source):
     if source == EXPLICIT:
         materialize_rflags(b, 11)
@@ -284,14 +311,8 @@ def translate_block(instructions, native_base, incoming_flags):
             if name not in ("cmp", "test"):
                 write(b, i.destination, 18, width, i.end, address_ready=True)
         elif name == "jcc":
-            count, pending = lazy_condition(b, pending, i.condition)
+            count, pending = lazy_branch(b, pending, i)
             evaluations += count
-            offset = len(b.code)
-            b.emit(Op.JNZ, 16, immediate=0)
-            b.emit(Op.TRAP, immediate=YIELD)
-            target = b.pc
-            b.code[offset:offset + 12] = encode(Op.JNZ, 16, immediate=target)
-            b.constant(RIP, i.target)
         elif name == "setcc":
             count, pending = lazy_condition(b, pending, i.condition)
             evaluations += count
