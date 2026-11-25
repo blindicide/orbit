@@ -1,60 +1,55 @@
-# Initial correctness-first performance baseline
+# Benchmarking ORBIT
 
-The adjacent JSON reports contain seven fresh-process samples per workload, after
-one discarded host-cache warmup, with cold translation caches throughout. Native
-Linux x86-64 reference execution checks stdout, stderr, and exit status on every run.
+Run these commands from the repository root on Linux x86-64 with Python 3.11+,
+GCC, and a linker. Use the same host, compiler, guest ELF, and execution limits
+when comparing runs. The example workloads are small and deterministic, not a
+representative application suite.
 
-Reproduce from the project directory using the README's compiler commands, then:
-
-```sh
-python3 -m orbit bench /tmp/opencode/orbit-sum-asm --mode reference --runs 7 --warmup 1 --native --json
-python3 -m orbit bench /tmp/opencode/orbit-sum-c --mode reference --runs 7 --warmup 1 --native --json
-```
-
-The assembly build uses `examples/sum.S` and the output name `orbit-sum-asm`.
-The C build uses the exact C compiler flags documented in the project README.
-Check workload SHA-256 before comparing translator implementations; a different
-compiler can change the guest instruction stream. Implementation hashes cover
-package Python files, not tests, documentation, Python itself, or GCC.
-These historical reports predate mode selection. Current `reference` keeps the
-same eager lowering, but exact old-source replay uses the source snapshot in the
-initial archive; package hashes intentionally differ after optimizations.
-
-These are tiny deterministic correctness workloads, not a representative application
-suite. Results reflect a Python reference interpreter with single-guest-instruction
-fragments and eagerly materialized flags. Process-wall ratios include Python
-startup and are **not** estimates of physical ORBIT hardware performance.
-
-For a timestamped archive with source/workload snapshots, environment metadata,
-CSV tables, raw timing/CPU records, and an optional matplotlib plot:
+## Measure a guest
 
 ```sh
-python3 tools/archive_benchmarks.py benchmarks/baseline-sum-asm.json benchmarks/baseline-sum-c.json --native-batching
+work=$(mktemp -d)
+gcc -nostdlib -static -no-pie -Wl,--build-id=none examples/sum.S -o "$work/sum"
+python3 -m orbit bench "$work/sum" --runs 7 --warmup 1 --native --json > "$work/sum.json"
 ```
 
-`--native-batching` directly executes the trusted workload paths. It doubles native
-batch sizes until each measured sample spans at least 100 ms, checks every invocation
-against translated output/status, and records raw wall/user/system measurements.
-The interpreter and benchmark command do not require matplotlib; only the optional
-archive plot does. Archives live under `results/campaign-<UTC timestamp>/`.
+Every sample starts a fresh process with an empty software translation cache.
+Warmup can warm host caches, but translated code does not survive between samples.
+Process wall time includes Python startup and teardown. Pipeline time excludes
+those and separates loading, translation, execution, guest services, and dispatch.
+JSON also records hashes, instruction counts, and code-cache statistics.
 
-For current reference/lazy/optimized comparisons, use `tools/compare_modes.py`
-(commands in the project README). It rotates mode order per round and generates
-tables from raw samples rather than comparing today's runtime to an old machine
-timing. The initial baseline files are retained unchanged.
+`--native` runs the ELF directly and checks stdout, stderr, and exit status
+against ORBIT. **Use it only with trusted binaries; direct execution is not
+sandboxed.** Omit the option for ORBIT-only timing. Tiny programs can be
+startup-dominated; these times are not estimates of hardware cycles.
 
-`v0.2-beta-v1/` contains the four-workload local beta comparison, including the
-new C multiplication example. Its complete archive and old/new regression checks
-are linked from `../results/README.md`. Compare modes within that campaign; do not
-attribute differences between historical wall times to the ISA additions.
+## Compare translation modes
 
-`v0.3-beta-v1/` reuses all four v0.2-beta ELFs and adds `orbit-multiply64`.
-The [wide-multiply archive](../results/campaign-20261125T053233432981Z/NOTES.md)
-includes the native comparisons, exact emission checks, and reproduction steps.
+```sh
+python3 tools/compare_modes.py "$work/sum" --output "$work/modes" --runs 7 --native
+```
 
-`v0.4-beta-v1/` reuses all five v0.3-beta ELFs and adds `orbit-bitpack`.
-The [shift archive](../results/campaign-20261125T054901896357Z/NOTES.md) includes raw
-timings, native comparisons, exact emission checks, and reproduction steps.
+[`compare_modes.py`](../tools/compare_modes.py) rotates the order of `reference`,
+`lazy`, and `optimized` each round, verifies matching outcomes, and saves the
+raw reports alongside `comparison.md`. The output directory must be new.
 
-`v1.0-final/` reuses all six v0.4-beta ELFs and adds GCC and Clang builds of
-`weighted16.c`. See the [1.0 archive](../results/campaign-20261125T060521421885Z/NOTES.md).
+## Compare against the previous version
+
+Before tagging a version bump, run the short release check. It needs Git history
+with the previous version tag and a Rust toolchain; it builds both versions' Rust
+libraries offline. The candidate is the current source tree.
+
+```sh
+python3 -B tools/bench_release.py v1.3.0 --rounds 3 --output results/release-check
+```
+
+Replace `v1.3.0` with the actual previous tag for a future release, and use a new
+output path on each run. [`bench_release.py`](../tools/bench_release.py) checks
+two scalar workloads against independent oracles and records three alternating,
+paired fresh-process samples per engine after warmup. Treat small timing changes
+as signals to recheck, not as performance claims.
+
+For a larger workload suite, see the [x86-64 breadth campaign](x86-breadth/README.md).
+The [historical results index](../results/README.md) describes earlier local runs;
+generated reports, binaries, and archives are not included in a fresh checkout.

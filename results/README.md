@@ -78,8 +78,8 @@ are byte-identical to the previous campaign.
 Three modes, three workloads, seven measured cold-cache runs per case. Mode order
 rotates per round; each result is checked against native execution. Includes a
 flag-heavy control, not just the original assembly/C loops. Raw reports and source
-snapshots are in the same archive. Regenerate with `tools/compare_modes.py` and
-`tools/archive_benchmarks.py` (see the project README).
+snapshots are in the same archive. For fresh mode comparisons, see the
+[benchmark guide](../benchmarks/README.md#compare-translation-modes).
 
 [Initial measured baseline](campaign-20261123T081257400953Z/summary.md)
 
