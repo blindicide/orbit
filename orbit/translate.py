@@ -6,9 +6,10 @@ from .x86 import Address, Imm, Reg
 # r0..r15 hold x86 registers in encoding order (RAX, RCX, RDX, RBX, ...).
 # r16..r23 are temporaries. Status flags are explicit 0/1 register values.
 CF, PF, AF, ZF, SF, OF, RIP = range(24, 31)
-YIELD, SYSCALL = 0, 1
+YIELD, SYSCALL, DIVIDE_OVERFLOW = 0, 1, 2
 STATUS = (CF, PF, AF, ZF, SF, OF)
 SHIFTS = {"shl": Op.SHL, "shr": Op.SHR, "sar": Op.SAR}
+DIVIDES = {"div", "idiv"}
 
 
 class Builder:
@@ -121,6 +122,42 @@ def multiply_overflow(b, width, left, right, result, destination):
         b.emit(Op.EQ, destination, 19, 20)
     b.constant(20, 1)
     b.emit(Op.XOR, destination, destination, 20)
+
+
+def cdq(b):
+    b.constant(16, 31)
+    b.emit(Op.SAR, 2, 0, 16, width=32)
+
+
+def negate(b, i):
+    b.constant(16, 0)
+    read(b, i.destination, 17, i.width, i.end)
+    b.emit(Op.SUB, 18, 16, 17, i.width)
+
+
+def divide(b, i):
+    # Read first, even if EDX:EAX would overflow. Snapshot aliases before
+    # writing either implicit destination. Scratch stays below the flag state.
+    read(b, i.source, 17, 32, i.end)
+    b.constant(19, 32)
+    b.emit(Op.SHL, 16, 2, 19)
+    b.emit(Op.MOV, 19, 0, width=32)
+    b.emit(Op.OR, 16, 16, 19)
+    signed_divide = i.name == "idiv"
+    if signed_divide:
+        b.emit(Op.SEXT, 17, 17, width=32)
+    b.emit(Op.DIVS if signed_divide else Op.DIVU, 18, 16, 17)
+    # Native division catches zero and signed 64-bit overflow. x86 also
+    # faults unless narrowing to 32 bits and extending gives the same quotient.
+    b.emit(Op.SEXT if signed_divide else Op.MOV, 19, 18, width=32)
+    b.emit(Op.EQ, 19, 19, 18)
+    fits = len(b.code)
+    b.emit(Op.JNZ, 19)
+    b.emit(Op.TRAP, immediate=DIVIDE_OVERFLOW)
+    b.patch_jump(fits, Op.JNZ, 19)
+    b.emit(Op.REMS if signed_divide else Op.REMU, 19, 16, 17)
+    b.emit(Op.MOV, 0, 18, width=32)
+    b.emit(Op.MOV, 2, 19, width=32)
 
 
 def shift_count(i):
@@ -269,6 +306,12 @@ def translate(instruction, native_base):
         write(b, i.destination, 16, width, i.end)
     elif name in ("movsx", "movzx"):
         extend_move(b, i)
+    elif name == "cdq":
+        cdq(b)
+    elif name in DIVIDES:
+        divide(b, i)
+        for flag in STATUS:
+            b.constant(flag, 0)  # x86 leaves arithmetic status undefined.
     elif name == "imul":
         multiply(b, i)
         flags(b, name, width)
@@ -289,6 +332,10 @@ def translate(instruction, native_base):
     elif name == "lea":
         address(b, i.source, i.end)
         write(b, i.destination, 22, width, i.end)
+    elif name == "neg":
+        negate(b, i)
+        flags(b, "sub", width)
+        write(b, i.destination, 18, width, i.end, address_ready=True)
     elif name in ("add", "sub", "cmp", "and", "or", "xor", "test", "inc", "dec"):
         read(b, i.destination, 16, width, i.end)
         read(b, i.source, 17, width, i.end)

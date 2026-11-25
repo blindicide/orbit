@@ -140,6 +140,10 @@ def decode_x86(fetch, ip):
             raise DecodeError("only REX.W MOVSXD is supported")
         reg, rm, _ = modrm(r, rex)
         return ins("movsx", reg, rm, source_bits=32)
+    if opcode == 0x98 and width == 64:
+        return ins("movsx", Reg(0), Reg(0), source_bits=32)
+    if opcode == 0x99 and width == 32:
+        return ins("cdq")
     if opcode in (0xc6, 0xc7):
         _, rm, group = modrm(r, rex)
         if group != 0:
@@ -182,8 +186,12 @@ def decode_x86(fetch, ip):
         return ins(byte_accumulator[opcode], Reg(0), Imm(r.byte()), bits=8)
     if opcode in (0xf6, 0xf7):
         _, rm, group = modrm(r, rex)
+        if opcode == 0xf7 and width == 32 and group in (6, 7):
+            return ins("div" if group == 6 else "idiv", source=rm)
+        if opcode == 0xf7 and width in (32, 64) and group == 3:
+            return ins("neg", rm)
         if group != 0:
-            raise DecodeError("only TEST is supported in the F7 group")
+            raise DecodeError("unsupported F6/F7 opcode extension or operand width")
         if opcode == 0xf6:
             return ins("test", byte_operand(rm), Imm(r.byte()), bits=8)
         return ins("test", rm, Imm(r.integer(min(width // 8, 4), signed=True)))

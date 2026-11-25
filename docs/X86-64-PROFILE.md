@@ -102,6 +102,7 @@ FS/GS, LOCK, and repeated prefixes are not supported.
   REX.W selects the 64-bit destination and therefore cannot select high-byte sources.
 - MOVSXD (`REX.W 63 /r`): 32-bit register/memory source to 64-bit register.
   The non-REX.W `63` forms and 16-bit destinations remain unsupported.
+  CDQE (`REX.W 98`) is also accepted: sign-extend EAX to RAX, preserving flags.
   These moves preserve flags, read only the source-width bytes, and zero upper
   destination bits for a 32-bit destination, including signed narrow-to-32-bit moves.
 - IMUL, register destination, 32-bit by default or 64-bit with REX.W.
@@ -116,6 +117,15 @@ FS/GS, LOCK, and repeated prefixes are not supported.
   calculation until a CF/OF consumer needs it and use saved, not current, operands.
   Immediate IMUL with a memory source, 16-bit forms, and one-operand MUL/IMUL
   remain unsupported.
+- DIV and IDIV (`F7 /6` and `/7`), 32-bit register or memory divisor only.
+  Divide the full EDX:EAX dividend; write the quotient to EAX and remainder to
+  EDX, clearing the upper halves. Signed division truncates toward zero with
+  remainder of the dividend's sign (or zero). The divisor is read before
+  arithmetic; an unreadable divisor faults first. Division by zero or a quotient
+  outside the 32-bit result range faults without committing the guest instruction.
+  The arithmetic status flags are undefined on success and ORBIT models them as
+  zero. CDQ (`99`) fills EDX from the sign of EAX, zeroes the upper half of RDX
+  and preserves flags. Other operand sizes of these instructions are unsupported.
 - SHL/SAL, SHR, SAR (`/4`, `/5`, `/7` respectively): 32-/64-bit register
   destinations only. `D1` uses count 1, `C1` takes an unsigned imm8, and `D3`
   uses CL. Guest counts are masked to five or six bits respectively; native
@@ -133,6 +143,8 @@ FS/GS, LOCK, and repeated prefixes are not supported.
 - INC and DEC (`FE /0,/1`, `FF /0,/1`): 8/16/32/64-bit register and memory
   destinations, including high-byte register aliases where no REX is present.
   Update OF, SF, ZF, AF and PF as for addition/subtraction by one, but preserve CF.
+- NEG (`F7 /3`): 32-/64-bit register or memory operand, with flags as for
+  subtraction from zero.
 - All 16 Jcc conditions, short and near; all SETcc conditions for supported encodings.
 - All 16 CMOVcc conditions (`0F 40`–`0F 4F`), register source and destination only,
   32-bit or REX.W 64-bit. False preserves the operand-width destination bits; a
@@ -142,7 +154,7 @@ FS/GS, LOCK, and repeated prefixes are not supported.
 - `90` and selected `0F 1F /0` NOP forms, optionally with a single `66` prefix.
 - SYSCALL through the minimal Linux environment described below.
 
-No guest division, general multiply coverage, floating point, SIMD, atomics, segment operations,
+No general multiply/divide coverage, floating point, SIMD, atomics, segment operations,
 privileged execution, or complete x86 exception/canonical-address semantics yet.
 Unsupported instructions fail explicitly with their guest address.
 

@@ -6,15 +6,15 @@ remain encoded ORBIT operations. Faulting guest operations are singleton blocks.
 
 from dataclasses import dataclass, replace
 
-from .isa import Op, encode
+from .isa import Op
 from .translate import (AF, CF, OF, PF, RIP, SF, SYSCALL, YIELD, ZF,
-                        SHIFTS, STATUS, Builder, address, condition, conditional_move, extend_move,
-                        materialize_rflags, multiply, multiply_overflow, parity,
+                        DIVIDES, SHIFTS, STATUS, Builder, address, cdq, condition, conditional_move,
+                        divide, extend_move, materialize_rflags, multiply, multiply_overflow, negate, parity,
                         read, shift, shift_count, shift_flag, shift_flags, write)
 from .x86 import Address
 
 PARTIAL_WRITERS = {"inc", "dec"}
-WRITERS = {"add", "sub", "cmp", "and", "or", "xor", "test", "imul"} | SHIFTS.keys() | PARTIAL_WRITERS
+WRITERS = {"add", "sub", "cmp", "and", "or", "xor", "test", "imul", "neg"} | SHIFTS.keys() | PARTIAL_WRITERS
 READERS = {"jcc", "setcc", "cmovcc", "syscall"}
 TERMINATORS = {"jcc", "jmp", "call", "ret", "syscall"}
 LAZY_LEFT, LAZY_RIGHT, LAZY_RESULT = 24, 25, 26
@@ -47,7 +47,7 @@ class Block:
 
 
 def may_fault(instruction):
-    if instruction.name in ("push", "pop", "call", "ret", "syscall"):
+    if instruction.name in DIVIDES or instruction.name in ("push", "pop", "call", "ret", "syscall"):
         return True
     return instruction.name != "lea" and any(
         isinstance(operand, Address) for operand in (instruction.destination, instruction.source)
@@ -227,7 +227,7 @@ def conditional_shift_flags(b, i, source):
 
 
 def writes_flags(i):
-    return i.name in WRITERS and (i.name not in SHIFTS or shift_count(i) != 0)
+    return i.name in DIVIDES or (i.name in WRITERS and (i.name not in SHIFTS or shift_count(i) != 0))
 
 
 def live_flag_writers(instructions):
@@ -267,6 +267,11 @@ def translate_block(instructions, native_base, incoming_flags):
             write(b, i.destination, 16, width, i.end)
         elif name in ("movsx", "movzx"):
             extend_move(b, i)
+        elif name == "cdq":
+            cdq(b)
+        elif name in DIVIDES:
+            divide(b, i)
+            pending = None  # Deterministic zero for undefined x86 status flags.
         elif name == "lea":
             address(b, i.source, i.end)
             write(b, i.destination, 22, width, i.end)
@@ -297,6 +302,8 @@ def translate_block(instructions, native_base, incoming_flags):
                         evaluations += 1
             if name == "imul":
                 multiply(b, i)
+            elif name == "neg":
+                negate(b, i)
             else:
                 read(b, i.destination, 16, width, i.end)
                 read(b, i.source, 17, width, i.end)
@@ -307,7 +314,7 @@ def translate_block(instructions, native_base, incoming_flags):
             if index in live:
                 for destination, source in ((LAZY_LEFT, 16), (LAZY_RIGHT, 17), (LAZY_RESULT, 18)):
                     b.emit(Op.MOV, destination, source)
-            pending = FlagSource({"cmp": "sub", "test": "and"}.get(name, name), width)
+            pending = FlagSource({"cmp": "sub", "neg": "sub", "test": "and"}.get(name, name), width)
             if name not in ("cmp", "test"):
                 write(b, i.destination, 18, width, i.end, address_ready=True)
         elif name == "jcc":

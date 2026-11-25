@@ -6,11 +6,11 @@ from time import perf_counter_ns
 from .blocks import Block, TERMINATORS, may_fault, translate_block, writes_flags
 from .cpu import make_cpu
 from .elf import load_elf
-from .errors import ExecutionLimit, MemoryFault, OrbitError
+from .errors import ArithmeticFault, ExecutionLimit, MemoryFault, OrbitError
 from .isa import MASK64
 from .memory import Memory
 from .telemetry import cpu_delta, cpu_usage, peak_rss_bytes
-from .translate import RIP, SYSCALL, YIELD, translate
+from .translate import DIVIDE_OVERFLOW, RIP, SYSCALL, YIELD, translate
 from .x86 import decode_x86
 
 CODE_BASE = 0x100000000000
@@ -242,6 +242,8 @@ class Runtime:
                 start = perf_counter_ns()
                 event = self.cpu.run(max(0, max_orbit_steps - self.cpu.steps))
                 self.timings.execution_ns += perf_counter_ns() - start
+                if event.reason == DIVIDE_OVERFLOW:
+                    raise ArithmeticFault("x86 division quotient overflow")
                 if event.reason not in (YIELD, SYSCALL):
                     raise OrbitError(f"unsupported environment trap {event.reason}")
                 exit_code = None
