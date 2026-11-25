@@ -2,10 +2,42 @@
 
 from dataclasses import asdict
 
+from .elf import function_symbols
 from .errors import OrbitError
 from .isa import FIELDS, INDEXED, PAYLOAD, decode, unpack_indexed
-from .runtime import Runtime
+from .runtime import Runtime, RIP
 from .x86 import decode_x86
+
+GPRS = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+        "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15")
+
+
+def locate(row, key, symbols, field="location"):
+    if row[key] is not None and (location := symbols.locate(row[key])) is not None:
+        row[field] = location
+    return row
+
+
+def guest_row(ins, raw, symbols):
+    row = locate({**asdict(ins), "bytes": raw}, "ip", symbols)
+    return locate(row, "target", symbols, "target_location")
+
+
+def inspect_fault(runtime, ip, symbols):
+    # Capture only bytes the actual decoder can read. Never look ahead.
+    captured = bytearray()
+
+    def fetch(address, size):
+        data = runtime.image.fetch(runtime.memory, address, size)
+        captured.extend(data)
+        return data
+
+    try:
+        ins = decode_x86(fetch, ip)
+    except OrbitError:
+        return captured.hex(), None
+    raw = captured.hex()
+    return raw, guest_row(ins, raw, symbols)
 
 
 def native_listing(block):
@@ -24,41 +56,30 @@ def native_listing(block):
 
 
 class Profile:
-    def __init__(self, predictor=None):
+    def __init__(self, predictor):
         self.blocks = {}
         self.failure = None
         self.predictor = predictor
 
     def translated(self, runtime, block):
         self.blocks[block.base] = {"base": block.base, "executions": 0, "orbit_steps": 0,
-                                   "guest": [{**asdict(i), "bytes": runtime.image.fetch(
-                                       runtime.memory, i.ip, i.end - i.ip).hex()}
+                                    "guest": [guest_row(i, runtime.image.fetch(
+                                        runtime.memory, i.ip, i.end - i.ip).hex(), self.symbols)
                                              for i in block.instructions],
                                    "orbit_bytes": block.code.hex()}
 
-    def executed(self, block, steps, next_ip):
+    def executed(self, runtime, block, steps, before):
         row = self.blocks[block.base]
         row["executions"] += 1
         row["orbit_steps"] += steps
         if self.predictor is not None and block.instructions[-1].name == "jcc":
-            self.predictor.executed(block.instructions[-1], next_ip)
+            self.predictor.executed(block.instructions[-1], runtime.cpu.registers[RIP])
 
     def failed(self, runtime, ip, block, exc, steps):
-        # Fetch only what the failing decoder could actually read, not trailing
-        # bytes from the next instruction. Do not report speculative lookahead.
-        captured = bytearray()
-
-        def fetch(address, size):
-            data = runtime.image.fetch(runtime.memory, address, size)
-            captured.extend(data)
-            return data
-
-        try:
-            decode_x86(fetch, ip)
-        except OrbitError:
-            pass
-        self.failure = {"pc": ip, "bytes": captured.hex(), "reason": str(exc),
-                        "block": block.base if block is not None else None, "orbit_steps": steps}
+        raw, _ = inspect_fault(runtime, ip, self.symbols)
+        self.failure = locate({"pc": ip, "bytes": raw, "reason": str(exc),
+                               "block": block.base if block is not None else None, "orbit_steps": steps},
+                              "pc", self.symbols)
 
 
 def explain(data, *, mode="optimized", engine="python", max_guest_steps=100_000,
@@ -74,6 +95,7 @@ def explain(data, *, mode="optimized", engine="python", max_guest_steps=100_000,
     runtime = None
     try:
         runtime = Runtime(data, mode, engine=engine, observer=profile, **inputs)
+        profile.symbols = function_symbols(data, runtime.image)
         result = runtime.run(max_guest_steps, max_orbit_steps)
         report["exit_code"] = result.exit_code
     except OrbitError as exc:
@@ -94,10 +116,8 @@ def guest_operand(operand):
     if "value" in operand:
         return f"{operand['value']:#x}"
     if "offset" in operand:
-        names = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
-                 "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15")
         suffix = "[8:16]" if operand["offset"] else ""
-        return names[operand["index"]] + suffix
+        return GPRS[operand["index"]] + suffix
     parts = []
     if operand["rip_relative"]:
         parts.append("rip")
@@ -111,6 +131,18 @@ def guest_operand(operand):
     if disp:
         expression += f"{disp:+#x}" if expression else f"{disp:#x}"
     return f"[{expression or '0'}]"
+
+
+def address(row, key="pc", field="location"):
+    return row.get(field) or f"{row[key]:#x}"
+
+
+def guest_text(i):
+    names = ("destination",) if i["name"] in ("inc", "dec") else ("destination", "source", "immediate")
+    operands = ", ".join(guest_operand(i[k]) for k in names if i[k] is not None)
+    target = "" if i["target"] is None else f" -> {address(i, 'target', 'target_location')}"
+    condition = "" if i["condition"] is None else f"[{i['condition']:x}]"
+    return f"{i['name']}.{i['width']}{condition} {operands}{target}".rstrip()
 
 
 def render(report):
@@ -127,18 +159,14 @@ def render(report):
         lines.append(f"ORBIT block {block['base']:#x}: {block['executions']} executions, "
                      f"{block['orbit_steps']} ORBIT steps")
         for i in block["guest"]:
-            names = ("destination",) if i["name"] in ("inc", "dec") else ("destination", "source", "immediate")
-            operands = ", ".join(guest_operand(i[k]) for k in names if i[k] is not None)
-            target = "" if i["target"] is None else f" -> {i['target']:#x}"
-            condition = "" if i["condition"] is None else f"[{i['condition']:x}]"
-            lines.append(f"  x86   {i['ip']:#x}  {i['bytes']}  {i['name']}.{i['width']}{condition} {operands}{target}".rstrip())
+            lines.append(f"  x86   {address(i, 'ip')}  {i['bytes']}  {guest_text(i)}")
         for i in block["orbit"]:
             lines.append(f"  ORBIT {i['pc']:#x}  {i['bytes']}  {i['instruction']}")
     if report["failure"] is None:
         lines.append(f"guest exit {report['exit_code']}")
     else:
         fault = report["failure"]
-        where = "" if fault["pc"] is None else f" at x86 {fault['pc']:#x} [{fault['bytes']}]"
+        where = "" if fault["pc"] is None else f" at x86 {address(fault)} [{fault['bytes']}]"
         lines.append(f"stopped{where}: {fault['reason']}")
     for stream in ("stdout", "stderr"):
         if report[f"{stream}_hex"]:

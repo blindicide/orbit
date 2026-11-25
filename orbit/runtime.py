@@ -104,12 +104,13 @@ class Result:
 
 class Runtime:
     def __init__(self, data, mode="optimized", *, engine="python", argv=None, stdin=b"", observer=None,
-                 link_blocks=DEFAULT_LINK_BLOCKS):
+                 link_blocks=DEFAULT_LINK_BLOCKS, single_step=False):
         start = perf_counter_ns()
         if mode not in MODES:
             raise OrbitError(f"unknown translation mode {mode!r}")
         self.mode = mode
-        self.link_blocks = link_blocks and mode == "optimized"
+        self.single_step = single_step
+        self.link_blocks = link_blocks and mode == "optimized" and not single_step
         self.observer = observer
         if len(data) > 64 * 1024 * 1024:
             raise OrbitError("ELF file size limit exceeded")
@@ -144,7 +145,7 @@ class Runtime:
         self.timings = Timings(load_ns=perf_counter_ns() - start)
 
     def compile(self, ip, single=False):
-        single = single or self.mode != "optimized"
+        single = single or self.mode != "optimized" or self.single_step
         key = (ip, self.pending_flags, single)
         self.cache_lookups += 1
         if key in self.cache:
@@ -280,7 +281,7 @@ class Runtime:
                     observer.failed(self, ip, block, exc, self.cpu.steps - old_steps)
                 raise OrbitError(f"x86 pc {ip:#x}: {exc}") from exc
             if observer is not None:
-                observer.executed(block, self.cpu.steps - old_steps, self.cpu.registers[RIP])
+                observer.executed(self, block, self.cpu.steps - old_steps, snapshot)
             self.guest_steps += len(block.instructions)
             self.dispatches += 1
             self.flag_evaluations += block.flag_evaluations

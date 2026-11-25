@@ -11,14 +11,15 @@ from .native import CODE_LIMIT, SOURCE_LIMIT, assemble, disassemble, run_native
 from .runtime import DEFAULT_LINK_BLOCKS, INPUT_LIMIT, MODES, run_binary
 
 
-def guest_options(parser):
+def guest_options(parser, *, links=True):
     parser.add_argument("elf", type=Path)
     parser.add_argument("--max-guest-steps", type=int, default=100_000)
     parser.add_argument("--max-orbit-steps", type=int, default=1_000_000)
     parser.add_argument("--mode", choices=MODES, default="optimized")
     parser.add_argument("--engine", choices=ENGINES, default="python")
-    parser.add_argument("--link-blocks", action=argparse.BooleanOptionalAction, default=DEFAULT_LINK_BLOCKS,
-                        help="reuse cached successor links in optimized mode")
+    if links:
+        parser.add_argument("--link-blocks", action=argparse.BooleanOptionalAction, default=DEFAULT_LINK_BLOCKS,
+                            help="reuse cached successor links in optimized mode")
     parser.add_argument("--arg", action="append", default=[], help="append a guest argument (repeatable)")
     parser.add_argument("--argv0", help="set guest argv[0] (default with --arg: ELF path)")
     parser.add_argument("--stdin", action="store_true", help="buffer host stdin to EOF (at most 1 MiB)")
@@ -40,6 +41,10 @@ def main(argv=None):
     inspect.add_argument("--json", action="store_true", help="emit a machine-readable report")
     inspect.add_argument("--predict-branches", action="store_true",
                          help="score static and two-bit guest branch predictions without steering execution")
+    history = commands.add_parser("trace", help="show the last committed x86 instructions and any fault")
+    guest_options(history, links=False)
+    history.add_argument("--last", type=int, metavar="N", help="number of instructions to retain (default: 16)")
+    history.add_argument("--json", action="store_true", help="emit a machine-readable trace")
     bench = commands.add_parser("bench", help="measure repeated fresh-process, cold-cache runs")
     bench.add_argument("elf", type=Path)
     bench.add_argument("--runs", type=int, default=5)
@@ -87,7 +92,7 @@ def main(argv=None):
                 print(json.dumps(run_native(image, args.max_orbit_steps, engine=args.engine,
                                             sxs=args.ext == "sxs"), sort_keys=True))
             return 0
-        if args.command in ("run", "explain"):
+        if args.command in ("run", "explain", "trace"):
             if args.elf.stat().st_size > 64 * 1024 * 1024:
                 raise OrbitError("ELF file size limit exceeded")
             if args.max_guest_steps < 1 or args.max_orbit_steps < 1:
@@ -97,8 +102,15 @@ def main(argv=None):
                 argv = [os.fsencode(args.elf if args.argv0 is None else args.argv0), *map(os.fsencode, args.arg)]
             stdin = sys.stdin.buffer.read(INPUT_LIMIT + 1) if args.stdin else b""
             options = dict(max_guest_steps=args.max_guest_steps, max_orbit_steps=args.max_orbit_steps,
-                           mode=args.mode, engine=args.engine, argv=argv, stdin=stdin, link_blocks=args.link_blocks)
+                           mode=args.mode, engine=args.engine, argv=argv, stdin=stdin)
             data = args.elf.read_bytes()
+            if args.command == "trace":
+                from .trace import DEFAULT_LAST, trace, render
+
+                report = trace(data, last=DEFAULT_LAST if args.last is None else args.last, **options)
+                print(json.dumps(report) if args.json else render(report))
+                return 2 if report["failure"] is not None else report["exit_code"]
+            options["link_blocks"] = args.link_blocks
             if args.command == "explain":
                 from .explain import explain, render
 
