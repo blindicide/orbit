@@ -58,6 +58,8 @@ def main(argv=None):
     native.add_argument("image", type=Path)
     native.add_argument("--max-orbit-steps", type=int, default=1_000_000)
     native.add_argument("--engine", choices=ENGINES, default="python")
+    for tool in (asm, disasm, native):
+        tool.add_argument("--ext", choices=("sxs",), help="enable ORBIT-SXS (SHA eXtension set)")
     args = parser.parse_args(argv)
     try:
         if args.command == "cc":
@@ -74,15 +76,16 @@ def main(argv=None):
                 args.output.exists() and args.source.samefile(args.output)
             ):
                 raise OrbitError("assembly output must not overwrite the source")
-            args.output.write_bytes(assemble(source.decode("utf-8")))
+            args.output.write_bytes(assemble(source.decode("utf-8"), sxs=args.ext == "sxs"))
             return 0
         if args.command in ("disasm", "native"):
             with args.image.open("rb") as stream:
                 image = stream.read(CODE_LIMIT + 1)
             if args.command == "disasm":
-                print(disassemble(image), end="")
+                print(disassemble(image, sxs=args.ext == "sxs"), end="")
             else:
-                print(json.dumps(run_native(image, args.max_orbit_steps, engine=args.engine), sort_keys=True))
+                print(json.dumps(run_native(image, args.max_orbit_steps, engine=args.engine,
+                                            sxs=args.ext == "sxs"), sort_keys=True))
             return 0
         if args.command in ("run", "explain"):
             if args.elf.stat().st_size > 64 * 1024 * 1024:

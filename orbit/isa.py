@@ -44,6 +44,13 @@ class Op(IntEnum):
     JMPR = 31
 
 
+class SXSOp(IntEnum):
+    SHA256SUM0 = 32
+    SHA256SUM1 = 33
+    SHA256SIG0 = 34
+    SHA256SIG1 = 35
+
+
 INDEXED = {Op.LEAX, Op.LOADX, Op.STOREX, Op.ADDM}
 CONTROL = {Op.JMP, Op.JNZ, Op.JMPR, Op.TRAP}
 PAYLOAD = {Op.MOVI, Op.JMP, Op.JNZ, Op.TRAP} | INDEXED
@@ -53,11 +60,12 @@ FIELDS = {
 }
 for _op in Op:
     FIELDS.setdefault(_op, "dab")
+FIELDS.update(dict.fromkeys(SXSOp, "da"))
 
 
 @dataclass(frozen=True)
 class Instruction:
-    op: Op
+    op: Op | SXSOp
     d: int = 0
     a: int = 0
     b: int = 0
@@ -69,8 +77,13 @@ class Instruction:
         return 12 if self.op in PAYLOAD else 4
 
 
-def encode(op, d=0, a=0, b=0, width=64, immediate=0):
-    op = Op(op)
+def encode(op, d=0, a=0, b=0, width=64, immediate=0, *, sxs=False):
+    try:
+        op = Op(op)
+    except ValueError:
+        if not sxs:
+            raise
+        op = SXSOp(op)
     if width not in WIDTHS or any(not 0 <= r < 32 for r in (d, a, b)):
         raise ValueError("invalid width or register")
     for field, value in zip("dab", (d, a, b)):
@@ -78,6 +91,8 @@ def encode(op, d=0, a=0, b=0, width=64, immediate=0):
             raise ValueError(f"unused {field} field must be zero")
     if op in CONTROL and width != 64:
         raise ValueError("control instructions require the canonical 64-bit width")
+    if sxs and isinstance(op, SXSOp) and width != 32:
+        raise ValueError("ORBIT-SXS instructions require width 32")
     if op not in PAYLOAD and immediate:
         raise ValueError("instruction has no immediate")
     if op in INDEXED and not 0 <= immediate < 1 << 34:
@@ -89,14 +104,15 @@ def encode(op, d=0, a=0, b=0, width=64, immediate=0):
     )
 
 
-def decode(fetch, pc):
+def decode(fetch, pc, *, sxs=False):
     if pc & 3:
         raise DecodeError(f"unaligned ORBIT pc {pc:#x}")
     word, = struct.unpack("<I", fetch(pc, 4))
     if word >> 27:
         raise DecodeError("reserved ORBIT header bits are nonzero")
+    code = (word >> 2) & 255
     try:
-        op = Op((word >> 2) & 255)
+        op = SXSOp(code) if sxs and 32 <= code <= 35 else Op(code)
     except ValueError as exc:
         raise DecodeError("unknown ORBIT opcode") from exc
     if (word & 3) != (2 if op in PAYLOAD else 0):
@@ -108,6 +124,8 @@ def decode(fetch, pc):
             raise DecodeError("unused ORBIT register field is nonzero")
     if op in CONTROL and width != 64:
         raise DecodeError("noncanonical ORBIT control width")
+    if sxs and code >= 32 and width != 32:
+        raise DecodeError("noncanonical ORBIT-SXS width")
     immediate = struct.unpack("<Q", fetch(pc + 4, 8))[0] if op in PAYLOAD else 0
     if op in INDEXED and immediate >> 34:
         raise DecodeError("reserved indexed payload bits are nonzero")

@@ -50,6 +50,7 @@ _FAULTS = {
     13: (MemoryFault, "r access fault at {:#x}"),
     14: (MemoryFault, "w access fault at {:#x}"),
     15: (MemoryFault, "x access fault at {:#x}"),
+    16: (DecodeError, "noncanonical ORBIT-SXS width"),
 }
 
 
@@ -70,6 +71,10 @@ def _library(path):
                                       C.POINTER(_Pending), C.c_size_t, C.c_uint8,
                                       C.c_void_p, C.c_uint64]
         lib.orbit_loop_run.restype = C.c_uint32
+        run_sxs = getattr(lib, "orbit_loop_run_sxs", None)
+        if run_sxs is not None:
+            run_sxs.argtypes = lib.orbit_loop_run.argtypes
+            run_sxs.restype = lib.orbit_loop_run.restype
     except (OSError, AttributeError) as exc:
         raise OrbitError(f"cannot load Rust execution library {path}: {exc}") from exc
     return lib
@@ -83,15 +88,17 @@ class RustCPU(CPU):
     be updated in place by loading, code emission, and transaction commits.
     """
 
-    def __init__(self, memory, pc=0):
-        super().__init__(memory, pc)
+    def __init__(self, memory, pc=0, *, sxs=False):
+        super().__init__(memory, pc, sxs=sxs)
         path = os.environ.get("ORBIT_RUST_LIB")
         if not path:
             raise OrbitError("Rust engine requires ORBIT_RUST_LIB pointing to a built ORBIT library")
         if sys.implementation.name != "cpython" or not getattr(sys, "_is_gil_enabled", lambda: True)():
             raise OrbitError("Rust engine requires CPython with the GIL enabled")
         lib = _library(str(Path(path).resolve()))
-        self._run = lib.orbit_loop_run
+        self._run = getattr(lib, "orbit_loop_run_sxs", None) if sxs else lib.orbit_loop_run
+        if self._run is None:
+            raise OrbitError("Rust execution library does not support ORBIT-SXS; rebuild it or use Python")
         self._journal = lib.orbit_loop_new()
         self._finalizer = weakref.finalize(self, lib.orbit_loop_free, self._journal)
         self._mapped = -1

@@ -1,0 +1,8 @@
+# SHA-256 round and schedule helpers for the word 0x12345678.
+# Assemble, disassemble, and run with --ext sxs.
+movi r0, 0x12345678
+sha256sum0.32 r1, r0
+sha256sum1.32 r2, r0
+sha256sig0.32 r3, r0
+sha256sig1.32 r4, r0
+trap 0

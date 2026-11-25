@@ -1,4 +1,4 @@
-//! ORBIT 1.0 execution, with a private ctypes ABI. No guest services here.
+//! ORBIT 1.0 and opt-in ORBIT-SXS execution, with a private ctypes ABI.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::slice;
@@ -26,6 +26,7 @@ enum Stop {
     ReadFault,
     WriteFault,
     ExecuteFault,
+    SxsWidth,
 }
 
 struct Fault(Stop, u64);
@@ -182,7 +183,7 @@ fn signed(value: u64, width: u32) -> i64 {
     ((value << (64 - width)) as i64) >> (64 - width)
 }
 
-fn step(memory: &mut Memory<'_>, state: &mut State) -> Result<Option<u64>, Fault> {
+fn step<const SXS: bool>(memory: &mut Memory<'_>, state: &mut State) -> Result<Option<u64>, Fault> {
     let pc = state.pc;
     if pc & 3 != 0 {
         return Err(Fault(Stop::UnalignedPc, pc));
@@ -192,7 +193,8 @@ fn step(memory: &mut Memory<'_>, state: &mut State) -> Result<Option<u64>, Fault
         return Err(Stop::ReservedHeader.into());
     }
     let op = (word >> 2) & 255;
-    if !(1..=31).contains(&op) {
+    let max_op = if SXS { 35 } else { 31 };
+    if !(1..=max_op).contains(&op) {
         return Err(Stop::UnknownOpcode.into());
     }
     let indexed = (27..=30).contains(&op);
@@ -205,7 +207,7 @@ fn step(memory: &mut Memory<'_>, state: &mut State) -> Result<Option<u64>, Fault
     let b = ((word >> 20) & 31) as usize;
     let unused = match op {
         1 | 17 => a | b,
-        2 | 14 | 15 | 19 => b,
+        2 | 14 | 15 | 19 | 32..=35 => b,
         16 | 18 => d | a | b,
         31 => d | b,
         _ => 0,
@@ -216,6 +218,9 @@ fn step(memory: &mut Memory<'_>, state: &mut State) -> Result<Option<u64>, Fault
     let width = 8 << ((word >> 25) & 3);
     if matches!(op, 16..=18 | 31) && width != 64 {
         return Err(Stop::ControlWidth.into());
+    }
+    if SXS && op >= 32 && width != 32 {
+        return Err(Stop::SxsWidth.into());
     }
     let (imm, mut next) = if payload {
         let start = pc.checked_add(4).ok_or(Stop::AddressRange)?;
@@ -231,7 +236,7 @@ fn step(memory: &mut Memory<'_>, state: &mut State) -> Result<Option<u64>, Fault
     let mask = u64::MAX >> (64 - width);
     let (x, y) = (r[a] & mask, r[b] & mask);
     let size = width as usize / 8;
-    // Opcode numbers and operand shapes are fixed by ISA-1.0.md.
+    // Opcode numbers and operand shapes are fixed by ISA-1.0.md and ISA-SXS-1.0.md.
     let result = match op {
         1 => imm,
         2 => x,
@@ -295,6 +300,15 @@ fn step(memory: &mut Memory<'_>, state: &mut State) -> Result<Option<u64>, Fault
                 _ => r[d].wrapping_add(memory.read(addr, size, READ)?),
             }
         }
+        32..=35 if SXS => {
+            let x = x as u32;
+            u64::from(match op {
+                32 => x.rotate_right(2) ^ x.rotate_right(13) ^ x.rotate_right(22),
+                33 => x.rotate_right(6) ^ x.rotate_right(11) ^ x.rotate_right(25),
+                34 => x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3),
+                _ => x.rotate_right(17) ^ x.rotate_right(19) ^ (x >> 10),
+            })
+        }
         _ => unreachable!(),
     };
     if !matches!(op, 15..=17 | 29 | 31) {
@@ -338,6 +352,37 @@ pub unsafe extern "C" fn orbit_loop_run(
     stores: &mut Vec<Store>,
     budget: u64,
 ) -> u32 {
+    unsafe { run::<false>(state, regions, region_count, pending, pending_count, transactional, stores, budget) }
+}
+
+/// Run with ORBIT-SXS enabled. This optional entry point uses ABI 1 layouts.
+///
+/// # Safety
+/// Same caller requirements as `orbit_loop_run`.
+#[no_mangle]
+pub unsafe extern "C" fn orbit_loop_run_sxs(
+    state: &mut State,
+    regions: *const Region,
+    region_count: usize,
+    pending: *const Pending,
+    pending_count: usize,
+    transactional: u8,
+    stores: &mut Vec<Store>,
+    budget: u64,
+) -> u32 {
+    unsafe { run::<true>(state, regions, region_count, pending, pending_count, transactional, stores, budget) }
+}
+
+unsafe fn run<const SXS: bool>(
+    state: &mut State,
+    regions: *const Region,
+    region_count: usize,
+    pending: *const Pending,
+    pending_count: usize,
+    transactional: u8,
+    stores: &mut Vec<Store>,
+    budget: u64,
+) -> u32 {
     stores.clear();
     let mut memory = Memory {
         regions: if region_count == 0 { &[] } else { unsafe { slice::from_raw_parts(regions, region_count) } },
@@ -348,7 +393,7 @@ pub unsafe extern "C" fn orbit_loop_run(
     state.steps = 0;
     let mut stop = Stop::Budget;
     while state.steps < budget {
-        match step(&mut memory, state) {
+        match step::<SXS>(&mut memory, state) {
             Ok(None) => state.steps += 1,
             Ok(Some(reason)) => {
                 state.steps += 1;

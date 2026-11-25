@@ -3,19 +3,23 @@
 from dataclasses import dataclass
 
 from .errors import ArithmeticFault, DecodeError, ExecutionLimit, OrbitError
-from .isa import INDEXED, MASK64, Op, decode, signed, unpack_indexed
+from .isa import INDEXED, MASK64, Op, SXSOp, decode, signed, unpack_indexed
 
 DIVISION = {Op.DIVU, Op.DIVS, Op.REMU, Op.REMS}
 ENGINES = ("python", "rust")
+SHA_SHIFTS = {
+    SXSOp.SHA256SUM0: (2, 13, 22, True), SXSOp.SHA256SUM1: (6, 11, 25, True),
+    SXSOp.SHA256SIG0: (7, 18, 3, False), SXSOp.SHA256SIG1: (17, 19, 10, False),
+}
 
 
-def make_cpu(memory, engine):
+def make_cpu(memory, engine, *, sxs=False):
     if engine == "python":
-        return CPU(memory)
+        return CPU(memory, sxs=sxs)
     if engine == "rust":
         from .rust_engine import RustCPU
 
-        return RustCPU(memory)
+        return RustCPU(memory, sxs=sxs)
     raise OrbitError(f"unknown execution engine {engine!r}")
 
 
@@ -26,14 +30,15 @@ class Trap:
 
 
 class CPU:
-    def __init__(self, memory, pc=0):
+    def __init__(self, memory, pc=0, *, sxs=False):
         self.memory = memory
         self.pc = pc
         self.registers = [0] * 32
         self.steps = 0
+        self._sxs = sxs
 
     def step(self):
-        ins = decode(self.memory.fetch, self.pc)
+        ins = decode(self.memory.fetch, self.pc, sxs=self._sxs)
         r = self.registers
         mask = (1 << ins.width) - 1
         a, b = r[ins.a] & mask, r[ins.b] & mask
@@ -118,6 +123,13 @@ class CPU:
             next_pc = r[ins.a]
             if next_pc & 3:
                 raise DecodeError("unaligned ORBIT branch target")
+        elif op in SHA_SHIFTS:
+            i, j, k, rotate_last = SHA_SHIFTS[op]
+
+            def ror(n):
+                return (a >> n) | (a << (32 - n))
+
+            result = (ror(i) ^ ror(j) ^ (ror(k) if rotate_last else a >> k)) & mask
         else:
             raise DecodeError("unimplemented ORBIT opcode")
         if result is not None:

@@ -4,7 +4,7 @@ import re
 
 from .cpu import make_cpu
 from .errors import DecodeError, OrbitError
-from .isa import FIELDS, INDEXED, MASK64, PAYLOAD, Op, decode, encode, indexed, unpack_indexed
+from .isa import FIELDS, INDEXED, MASK64, PAYLOAD, Op, SXSOp, decode, encode, indexed, unpack_indexed
 from .memory import Memory
 
 CODE_LIMIT = 1 << 20
@@ -14,7 +14,7 @@ IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*\Z")
 REGISTER = re.compile(r"r([0-9]|[12][0-9]|3[01])\Z", re.IGNORECASE)
 
 
-def assemble(text):
+def assemble(text, *, sxs=False):
     labels, instructions = {}, []
     pc = 0
     for line_number, line in enumerate(text.splitlines(), 1):
@@ -29,7 +29,8 @@ def assemble(text):
         mnemonic, *rest = line.split(None, 1)
         name, separator, suffix = mnemonic.partition(".")
         try:
-            op = Op[name.upper()]
+            key = name.upper()
+            op = SXSOp[key] if sxs and key in SXSOp.__members__ else Op[key]
             width = {"8": 8, "16": 16, "32": 32, "64": 64}[suffix] if separator else 64
         except KeyError as exc:
             raise OrbitError(f"line {line_number}: unknown mnemonic or width: {mnemonic}") from exc
@@ -66,7 +67,7 @@ def assemble(text):
                 immediate = value(args[-1], op in (Op.JMP, Op.JNZ, Op.MOVI))
                 if not -(1 << 63) <= immediate <= MASK64:
                     raise ValueError("immediate must fit in 64 bits")
-            code.extend(encode(op, **fields, width=width, immediate=immediate))
+            code.extend(encode(op, **fields, width=width, immediate=immediate, sxs=sxs))
         except ValueError as exc:
             raise OrbitError(f"line {line}: {exc}") from exc
     return bytes(code)
@@ -77,7 +78,7 @@ def check_image(code):
         raise OrbitError("native image must contain 1 byte through 1 MiB")
 
 
-def disassemble(code):
+def disassemble(code, *, sxs=False):
     check_image(code)
 
     def fetch(address, size):
@@ -87,7 +88,7 @@ def disassemble(code):
 
     pc, lines = 0, []
     while pc < len(code):
-        ins = decode(fetch, pc)
+        ins = decode(fetch, pc, sxs=sxs)
         args = [f"r{getattr(ins, field)}" for field in FIELDS[ins.op]]
         if ins.op in INDEXED:
             args.extend(map(str, unpack_indexed(ins.immediate)))
@@ -99,13 +100,13 @@ def disassemble(code):
     return "\n".join(lines) + "\n"
 
 
-def run_native(code, max_steps=1_000_000, *, engine="python"):
+def run_native(code, max_steps=1_000_000, *, engine="python", sxs=False):
     check_image(code)
     if max_steps < 1:
         raise OrbitError("instruction budget must be positive")
     memory = Memory()
     memory.map(0, len(code), "rx", code, "flat image")
     memory.map(RAM_BASE, RAM_SIZE, "rw", name="flat image scratch RAM")
-    cpu = make_cpu(memory, engine)
+    cpu = make_cpu(memory, engine, sxs=sxs)
     event = cpu.run(max_steps)
     return {"pc": event.pc, "trap": event.reason, "steps": cpu.steps, "registers": cpu.registers}
