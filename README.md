@@ -1,0 +1,227 @@
+# ORBIT
+
+**Objectively Reduced Binary Instruction Table** — a theoretical modern 64-bit
+CPU, validated through emulation and an x86-64 software translation layer.
+
+ORBIT **1.0.0** freezes the mandatory scalar ISA and comes with a native assembler,
+disassembler, and interpreter. Separately, existing GCC/Clang can compile supported
+freestanding guests to x86-64. The translator emits actual
+ORBIT instruction bytes, and the reference interpreter executes those bytes.
+No native ORBIT GCC backend is required, and guest arithmetic is not delegated to
+the host's x86 execution engine.
+
+## What 1.0 freezes
+
+- **31 mandatory native opcodes.** The original 22 encodings are unchanged. The
+  base adds signed/unsigned division and remainder, scaled indexed address
+  calculation and memory transfers, a memory-source add, and register-indirect jump.
+- The tools support a simple flat image. There is no native ELF ABI or operating
+  system contract. The guest translator adds 16-bit-source extension moves,
+  register `CMOVcc`, and memory-source two-operand `IMUL` at 32 and 64 bits.
+- [Local verification and benchmarks](results/README.md). This is a local release,
+  not general Linux/x86 compatibility or a published package.
+
+## Run native ORBIT
+
+From this directory, using Python 3.11+:
+
+```sh
+python3 -m orbit asm examples/checksum.orb -o /tmp/opencode/checksum.bin
+python3 -m orbit disasm /tmp/opencode/checksum.bin
+python3 -m orbit native /tmp/opencode/checksum.bin
+```
+
+`native` returns JSON at `TRAP`. The checksum example runs 52 instructions and
+leaves sum 34 in `r6`, quotient 3 in `r9`, and remainder 4 in `r10`.
+
+## Run x86-64 guests
+
+Requires Python 3.11+. The package itself uses only the standard library. Building
+these examples requires a compiler targeting Linux x86-64; the interpreter does not.
+
+From this directory:
+
+```sh
+gcc -nostdlib -static -no-pie -Wl,--build-id=none examples/sum.S -o /tmp/opencode/orbit-sum
+python3 -m orbit run /tmp/opencode/orbit-sum --stats-json
+```
+
+Expected guest output: `ORBIT: sum(1..100) = 5050`, exit status 0.
+Use another output directory if `/tmp/opencode` is not available.
+
+There is also a C example compiled by unmodified GCC:
+
+```sh
+gcc -O2 -nostdlib -static -no-pie -fno-stack-protector -fcf-protection=none -fno-asynchronous-unwind-tables -Wl,--build-id=none examples/sum.c -o /tmp/opencode/orbit-sum-c
+python3 -m orbit run /tmp/opencode/orbit-sum-c --stats-json
+```
+
+It exits with status 0 on success and prints nothing. Other compiler versions may
+select instructions outside the initial subset; unsupported operations fail loudly.
+
+The multiplication example keeps the multiply itself in C, hiding the loop factor
+from the optimizer with an empty inline-assembly barrier:
+
+```sh
+gcc -O2 -nostdlib -static -no-pie -fno-stack-protector -fcf-protection=none -fno-asynchronous-unwind-tables -Wl,--build-id=none examples/multiply.c -o /tmp/opencode/orbit-multiply
+python3 -m orbit run /tmp/opencode/orbit-multiply --stats-json
+```
+
+Expected output: `ORBIT: weighted sum = 15150`, exit status 0. The test verifies
+that the compiled program actually executes supported 32-bit IMUL instructions.
+
+The wide multiplication example uses both immediate encodings and checks signed
+64-bit overflow in its loop:
+
+```sh
+gcc -nostdlib -static -no-pie -Wl,--build-id=none examples/multiply64.S -o /tmp/opencode/orbit-multiply64
+python3 -m orbit run /tmp/opencode/orbit-multiply64 --stats-json
+```
+
+Expected output: `ORBIT: 64-bit weighted sum = 1954350`, exit status 0.
+
+The bit-packing example combines CL shifts with immediate shifts and a signed field extraction:
+
+```sh
+gcc -nostdlib -static -no-pie -Wl,--build-id=none examples/bitpack.S -o /tmp/opencode/orbit-bitpack
+python3 -m orbit run /tmp/opencode/orbit-bitpack --stats-json
+```
+
+Expected output: `ORBIT: bit packing and signed extraction OK`, exit status 0.
+
+The weighted-sample fixture uses compiler-generated 16-bit-source sign extension,
+memory-source multiplication, and a conditional move. Either `gcc` or `clang`
+can build it with these flags on Linux x86-64:
+
+```sh
+gcc -O1 -mtune=silvermont -fno-unroll-loops -ffreestanding -fno-pie -nostdlib -static -fno-stack-protector -fcf-protection=none -fno-asynchronous-unwind-tables -Wl,--build-id=none examples/weighted16.c -o /tmp/opencode/orbit-weighted16
+python3 -m orbit run /tmp/opencode/orbit-weighted16 | od -An -tx1
+```
+
+Expected bytes: `4b 07 00 00` (1867 in little-endian), guest exit status 0. The
+tuning option steers the tested Clang away from `INC`, which is outside the profile.
+
+## Optional Rust execution engine
+
+Python is still the default and the correctness reference. On Linux x86-64 with
+CPython, build the dependency-free alternative offline and point ORBIT to the
+resulting local library:
+
+```sh
+cargo build --offline --locked --release --manifest-path rust/Cargo.toml
+export ORBIT_RUST_LIB="$PWD/rust/target/release/liborbit_loop.so"
+python3 -m orbit native /tmp/opencode/checksum.bin --engine rust
+python3 -m orbit run /tmp/opencode/orbit-sum --mode optimized --engine rust --stats-json
+python3 -m unittest tests.test_rust_engine -v
+```
+
+`--engine rust` is independent of the x86 translation mode. It replaces only
+the ORBIT fetch/decode/execute loop, not the loader, translator, dispatcher, or
+Linux service shim. Rust reads the same bytecode and returns pending stores to
+Python for commit or rollback. There is no JIT and no change to the ISA or x86
+guest profile. Use only a trusted local library; it runs inside the Python process.
+The library is not bundled or needed when running the Python engine.
+
+## Benchmark
+
+```sh
+python3 -m orbit bench /tmp/opencode/orbit-sum --runs 7 --warmup 1
+python3 -m orbit bench /tmp/opencode/orbit-sum --runs 7 --warmup 1 --json > /tmp/opencode/orbit-benchmark.json
+```
+
+On a Linux x86-64 host, **for a trusted executable only**, add `--native` to execute
+it directly as a reference and check that output and exit status agree:
+
+```sh
+python3 -m orbit bench /tmp/opencode/orbit-sum --runs 7 --warmup 1 --native
+```
+
+Native reference execution is **not sandboxed**. Neither the interpreter nor its
+loader has been audited as a security boundary for hostile inputs.
+
+Measurements use `perf_counter_ns` and report:
+
+- **Process wall:** the entire child invocation, including Python startup, imports,
+  file I/O, the execution pipeline, report/output writing, and process teardown.
+- **Pipeline total:** loading + cold translation + interpretation + environment
+  services + dispatch/transaction overhead. Excludes file I/O and Python startup.
+- **Load:** ELF validation, memory/cache allocation, and initial guest state.
+- **Translation:** x86 decoding, lowering, encoding, and code-cache installation.
+- **Execution:** execution of emitted ORBIT instructions, including trap decoding.
+- **Services:** the minimal Linux syscall shim; output is captured, not timed as
+  real device I/O.
+- **Dispatch:** remaining pipeline overhead, including translation-cache lookups,
+  register snapshots, and guest-instruction transaction handling.
+- Dynamic guest/ORBIT instruction counts, unique translations, cache hits, and
+  emitted code bytes; dynamic instruction expansion and cached code byte expansion.
+- User/system CPU time for the pipeline and complete child processes on POSIX;
+  `null` on platforms without `getrusage`. CPU accounting has OS-dependent resolution.
+
+Every sample uses a **fresh process and empty translation cache**. Warmup samples
+can warm host filesystem/process caches, but do not retain translated code.
+JSON includes workload/implementation hashes, every sample, and min/median/max times.
+The implementation hash covers package Python sources, not the entire toolchain.
+Per-phase medians need not
+sum to the median total. Native and ORBIT process measurements use the same outer
+subprocess boundary; native-versus-ORBIT ratios are not hardware cycle estimates.
+
+Tiny examples are startup-dominated. Compare identical workloads and limits on the
+same host, inspect phase timings as well as totals, and retain raw samples. This
+Python reference interpreter establishes a correctness baseline, not competitive
+translator performance.
+
+### Optimization comparisons
+
+`run` and `bench` accept `--mode reference`, `--mode lazy`, or `--mode optimized`
+(the default). The reference preserves eager flags and singleton fragments; lazy
+adds demand-driven flags with three reusable flag-cache registers; optimized also
+coalesces nonfaulting instructions into blocks of up to 32. Faulting operations
+stay singleton, and tight instruction budgets trigger singleton fallback.
+
+```sh
+python3 -m orbit bench /tmp/opencode/orbit-sum --mode reference --runs 7
+python3 -m orbit bench /tmp/opencode/orbit-sum --mode optimized --runs 7
+```
+
+For an interleaved comparison on trusted binaries, rotating mode order per round:
+
+```sh
+gcc -nostdlib -static -no-pie -Wl,--build-id=none examples/flags.S -o /tmp/opencode/orbit-flags
+python3 tools/compare_modes.py /tmp/opencode/orbit-sum /tmp/opencode/orbit-sum-c /tmp/opencode/orbit-flags /tmp/opencode/orbit-multiply /tmp/opencode/orbit-multiply64 /tmp/opencode/orbit-bitpack --output /tmp/opencode/orbit-comparison --runs 7 --native
+```
+
+The output directory must be new. `--native` directly executes the selected trusted
+binaries; omit it when unavailable. The third workload intentionally has many flag
+consumers, rather than measuring only favorable loop cases. Raw reports retain
+workload/implementation/output hashes and actual mode order. The tool generates
+the comparison table from those records; it rejects inconsistent outcomes.
+`tools/archive_benchmarks.py` can archive the resulting `*-reference.json`,
+`*-lazy.json`, and `*-optimized.json` files and regenerate the comparison.
+
+Stats schema 2 separately records block dispatches, cache lookups/hits, and emitted flag
+evaluation sites in executed blocks (including both CL shift paths). Guest instruction
+counts remain comparable across modes. RSS high-water
+marks are also recorded on Linux/macOS (whole process, not a pipeline-only delta).
+
+## Tests
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+The core tests do not need x86 hardware or GCC. Additional Linux x86-64/GCC tests
+compare trusted generated executables against native execution, including flags,
+partial registers, extension moves, multiplication/overflow, shifts, addressing, stack
+operations, calls, and syscalls. Only defined x86 flags are compared to hardware;
+the deterministic choices for undefined flags are tested separately. Those tests
+are explicitly skipped when the host/compiler prerequisites are absent.
+
+## Design and limits
+
+- [ORBIT 1.0 ISA](docs/ISA-1.0.md): normative native encoding and semantics.
+- [Native flat-image profile](docs/FLAT-IMAGE-1.0.md): assembly and execution contract.
+- [x86-64 guest profile](docs/X86-64-PROFILE.md): translation modes, supported forms and limits.
+- [Architecture discussion](ARCHITECTURE.md): goals, proposals, and unresolved work.
+
+The native ISA encoding is independent of lazy flags and block translation.
+Broader x86, OS, floating-point, SIMD, and concurrency coverage remain outside 1.0.

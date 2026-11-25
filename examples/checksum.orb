@@ -1,0 +1,31 @@
+# Sum four indexed words, then return the quotient, remainder, and signed result.
+# This is native ORBIT assembly. Registers start at zero; r0 is writable.
+movi r0, 0x100000
+movi r1, 0
+movi r2, 7
+movi r3, 1
+movi r4, 4
+fill:
+storex.32 r2, r0, r1, 4, 0
+add r2, r2, r3
+add r1, r1, r3
+ltu r5, r1, r4
+jnz r5, fill
+movi r1, 0
+sum:
+addm.32 r6, r0, r1, 4, 0
+add r1, r1, r3
+ltu r5, r1, r4
+jnz r5, sum
+leax r7, r0, r4, 4, -4
+load.32 r8, r7
+divu r9, r6, r8
+remu r10, r6, r8
+movi r11, -17
+divs r12, r11, r4
+rems r13, r11, r4
+movi r14, done
+jmpr r14
+trap 99
+done:
+trap 0
