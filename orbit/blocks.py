@@ -4,7 +4,7 @@ Flag *descriptions* specialize translation; flag values and all guest arithmetic
 remain encoded ORBIT operations. Faulting guest operations are singleton blocks.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from .isa import Op
 from .translate import (AF, CF, OF, PF, RIP, SF, SYSCALL, YIELD, ZF,
@@ -31,13 +31,14 @@ class FlagSource:
 EXPLICIT = FlagSource("explicit", 64)  # All six flags in the reference register layout.
 
 
-@dataclass(frozen=True)
+@dataclass
 class Block:
     base: int
     code: bytes
     instructions: tuple
     outgoing_flags: FlagSource | None
     flag_evaluations: int
+    successor: "tuple[int, Block] | None" = field(default=None, repr=False, compare=False)
 
     @property
     def native_step_bound(self):

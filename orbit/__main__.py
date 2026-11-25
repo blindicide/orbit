@@ -8,7 +8,7 @@ from .benchmark import STATS_PREFIX, benchmark
 from .cpu import ENGINES
 from .errors import OrbitError
 from .native import CODE_LIMIT, SOURCE_LIMIT, assemble, disassemble, run_native
-from .runtime import INPUT_LIMIT, MODES, run_binary
+from .runtime import DEFAULT_LINK_BLOCKS, INPUT_LIMIT, MODES, run_binary
 
 
 def guest_options(parser):
@@ -17,6 +17,8 @@ def guest_options(parser):
     parser.add_argument("--max-orbit-steps", type=int, default=1_000_000)
     parser.add_argument("--mode", choices=MODES, default="optimized")
     parser.add_argument("--engine", choices=ENGINES, default="python")
+    parser.add_argument("--link-blocks", action=argparse.BooleanOptionalAction, default=DEFAULT_LINK_BLOCKS,
+                        help="reuse cached successor links in optimized mode")
     parser.add_argument("--arg", action="append", default=[], help="append a guest argument (repeatable)")
     parser.add_argument("--argv0", help="set guest argv[0] (default with --arg: ELF path)")
     parser.add_argument("--stdin", action="store_true", help="buffer host stdin to EOF (at most 1 MiB)")
@@ -92,7 +94,7 @@ def main(argv=None):
                 argv = [os.fsencode(args.elf if args.argv0 is None else args.argv0), *map(os.fsencode, args.arg)]
             stdin = sys.stdin.buffer.read(INPUT_LIMIT + 1) if args.stdin else b""
             options = dict(max_guest_steps=args.max_guest_steps, max_orbit_steps=args.max_orbit_steps,
-                           mode=args.mode, engine=args.engine, argv=argv, stdin=stdin)
+                           mode=args.mode, engine=args.engine, argv=argv, stdin=stdin, link_blocks=args.link_blocks)
             data = args.elf.read_bytes()
             if args.command == "explain":
                 from .explain import explain, render

@@ -22,6 +22,7 @@ INPUT_LIMIT = 1024 * 1024
 ARGV_LIMIT = 16 * 1024  # Strings plus pointer table, well below the stack size.
 MODES = ("reference", "lazy", "optimized")
 MAX_BLOCK_INSTRUCTIONS = 32
+DEFAULT_LINK_BLOCKS = True
 
 
 def initial_stack(memory, argv):
@@ -74,6 +75,8 @@ class Result:
     cache_hits: int = 0
     flag_evaluations: int = 0
     peak_rss_bytes: int | None = None
+    link_blocks: bool = False
+    link_hits: int = 0
 
     def stats(self):
         return {
@@ -86,6 +89,8 @@ class Result:
             "dispatches": self.dispatches,
             "cache_lookups": self.cache_lookups,
             "cache_hits": self.cache_hits,
+            "link_blocks": self.link_blocks,
+            "link_hits": self.link_hits,
             "flag_evaluations": self.flag_evaluations,
             "code_bytes": self.code_bytes,
             "guest_code_bytes": self.guest_code_bytes,
@@ -98,11 +103,13 @@ class Result:
 
 
 class Runtime:
-    def __init__(self, data, mode="optimized", *, engine="python", argv=None, stdin=b"", observer=None):
+    def __init__(self, data, mode="optimized", *, engine="python", argv=None, stdin=b"", observer=None,
+                 link_blocks=DEFAULT_LINK_BLOCKS):
         start = perf_counter_ns()
         if mode not in MODES:
             raise OrbitError(f"unknown translation mode {mode!r}")
         self.mode = mode
+        self.link_blocks = link_blocks and mode == "optimized"
         self.observer = observer
         if len(data) > 64 * 1024 * 1024:
             raise OrbitError("ELF file size limit exceeded")
@@ -130,6 +137,7 @@ class Runtime:
         self.dispatches = 0
         self.cache_lookups = 0
         self.cache_hits = 0
+        self.link_hits = 0
         self.flag_evaluations = 0
         self.stdout = bytearray()
         self.stderr = bytearray()
@@ -218,6 +226,8 @@ class Runtime:
         return None
 
     def run(self, max_guest_steps=100_000, max_orbit_steps=1_000_000):
+        predecessor = None
+        link_blocks = self.link_blocks
         while self.guest_steps < max_guest_steps:
             ip = self.cpu.registers[RIP]
             snapshot = self.cpu.registers.copy()
@@ -227,7 +237,17 @@ class Runtime:
             if observer is not None:
                 old_steps = self.cpu.steps
             try:
-                block = self.compile(ip)
+                # A predecessor is a *committed block variant*, with a fixed
+                # outgoing flag representation. Its link was resolved by the
+                # normal cache with exactly those flags. Check the actual RIP.
+                link = predecessor.successor if predecessor is not None else None
+                if link is not None and link[0] == ip:
+                    block = link[1]
+                    self.link_hits += 1
+                else:
+                    block = self.compile(ip)
+                    if predecessor is not None and link is None:
+                        predecessor.successor = (ip, block)
                 if len(block.instructions) > 1 and (
                     len(block.instructions) > max_guest_steps - self.guest_steps
                     or block.native_step_bound > max_orbit_steps - self.cpu.steps
@@ -265,18 +285,21 @@ class Runtime:
             self.dispatches += 1
             self.flag_evaluations += block.flag_evaluations
             self.pending_flags = block.outgoing_flags
+            if link_blocks:
+                predecessor = block
             if exit_code is not None:
                 return Result(exit_code, bytes(self.stdout), bytes(self.stderr),
                               self.guest_steps, self.cpu.steps, len(self.cache),
                               self.code_bytes, self.guest_code_bytes, self.timings,
                               mode=self.mode, dispatches=self.dispatches,
-                              cache_lookups=self.cache_lookups, cache_hits=self.cache_hits,
-                              flag_evaluations=self.flag_evaluations)
+                               cache_lookups=self.cache_lookups, cache_hits=self.cache_hits,
+                               flag_evaluations=self.flag_evaluations, link_blocks=link_blocks,
+                               link_hits=self.link_hits)
         raise ExecutionLimit("x86 instruction budget exhausted")
 
 
 def run_binary(data, *, max_guest_steps=100_000, max_orbit_steps=1_000_000, mode="optimized",
-               engine="python", argv=None, stdin=b""):
+               engine="python", argv=None, stdin=b"", link_blocks=DEFAULT_LINK_BLOCKS):
     """Total includes loading, cold translation, execution, and dispatcher overhead.
 
     File I/O and Python process startup are deliberately outside this API timer.
@@ -284,7 +307,7 @@ def run_binary(data, *, max_guest_steps=100_000, max_orbit_steps=1_000_000, mode
     """
     start = perf_counter_ns()
     cpu_start = cpu_usage()
-    runtime = Runtime(data, mode, engine=engine, argv=argv, stdin=stdin)
+    runtime = Runtime(data, mode, engine=engine, argv=argv, stdin=stdin, link_blocks=link_blocks)
     result = runtime.run(max_guest_steps, max_orbit_steps)
     result.pipeline_cpu_time_ns = cpu_delta(cpu_start, cpu_usage())
     result.peak_rss_bytes = peak_rss_bytes()
