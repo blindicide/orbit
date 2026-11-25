@@ -260,7 +260,7 @@ class Runtime:
                     observer.failed(self, ip, block, exc, self.cpu.steps - old_steps)
                 raise OrbitError(f"x86 pc {ip:#x}: {exc}") from exc
             if observer is not None:
-                observer.executed(block, self.cpu.steps - old_steps)
+                observer.executed(block, self.cpu.steps - old_steps, self.cpu.registers[RIP])
             self.guest_steps += len(block.instructions)
             self.dispatches += 1
             self.flag_evaluations += block.flag_evaluations

@@ -24,9 +24,10 @@ def native_listing(block):
 
 
 class Profile:
-    def __init__(self):
+    def __init__(self, predictor=None):
         self.blocks = {}
         self.failure = None
+        self.predictor = predictor
 
     def translated(self, runtime, block):
         self.blocks[block.base] = {"base": block.base, "executions": 0, "orbit_steps": 0,
@@ -35,10 +36,12 @@ class Profile:
                                              for i in block.instructions],
                                    "orbit_bytes": block.code.hex()}
 
-    def executed(self, block, steps):
+    def executed(self, block, steps, next_ip):
         row = self.blocks[block.base]
         row["executions"] += 1
         row["orbit_steps"] += steps
+        if self.predictor is not None and block.instructions[-1].name == "jcc":
+            self.predictor.executed(block.instructions[-1], next_ip)
 
     def failed(self, runtime, ip, block, exc, steps):
         # Fetch only what the failing decoder could actually read, not trailing
@@ -59,8 +62,13 @@ class Profile:
 
 
 def explain(data, *, mode="optimized", engine="python", max_guest_steps=100_000,
-            max_orbit_steps=1_000_000, **inputs):
-    profile = Profile()
+            max_orbit_steps=1_000_000, predict_branches=False, **inputs):
+    predictor = None
+    if predict_branches:
+        from .predict import BranchProfile
+
+        predictor = BranchProfile()
+    profile = Profile(predictor)
     report = {"mode": mode, "engine": engine, "exit_code": None, "failure": None, "blocks": [],
               "stdout_hex": "", "stderr_hex": "", "guest_steps": 0, "orbit_steps": 0}
     runtime = None
@@ -77,6 +85,8 @@ def explain(data, *, mode="optimized", engine="python", max_guest_steps=100_000,
             row = profile.blocks[block.base]
             row["orbit"] = list(native_listing(block))
             report["blocks"].append(row)
+    if predictor is not None:
+        report["branch_prediction"] = predictor.report()
     return report
 
 
@@ -106,6 +116,13 @@ def guest_operand(operand):
 def render(report):
     lines = [f"{report['mode']} / {report['engine']}: {report['guest_steps']} guest steps, "
              f"{report['orbit_steps']} ORBIT steps"]
+    if "branch_prediction" in report:
+        p = report["branch_prediction"]
+        n = p["branches"]
+        lines.append(f"Shadow branch prediction: {n} scored, {p['taken']} taken, {p['ambiguous']} ambiguous")
+        for label, misses in (("Static (backward taken)", p["static_misses"]), ("Two-bit", p["two_bit_misses"])):
+            accuracy = f"{1 - misses / n:.2%} correct" if n else "no scored branches"
+            lines.append(f"  {label}: {misses} misses ({accuracy})")
     for block in report["blocks"]:
         lines.append(f"ORBIT block {block['base']:#x}: {block['executions']} executions, "
                      f"{block['orbit_steps']} ORBIT steps")

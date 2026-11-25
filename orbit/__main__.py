@@ -36,6 +36,8 @@ def main(argv=None):
     inspect = commands.add_parser("explain", help="report guest instructions and executed ORBIT blocks")
     guest_options(inspect)
     inspect.add_argument("--json", action="store_true", help="emit a machine-readable report")
+    inspect.add_argument("--predict-branches", action="store_true",
+                         help="score static and two-bit guest branch predictions without steering execution")
     bench = commands.add_parser("bench", help="measure repeated fresh-process, cold-cache runs")
     bench.add_argument("elf", type=Path)
     bench.add_argument("--runs", type=int, default=5)
@@ -95,7 +97,7 @@ def main(argv=None):
             if args.command == "explain":
                 from .explain import explain, render
 
-                report = explain(data, **options)
+                report = explain(data, predict_branches=args.predict_branches, **options)
                 print(json.dumps(report) if args.json else render(report))
                 return 2 if report["failure"] is not None else report["exit_code"]
             result = run_binary(data, **options)

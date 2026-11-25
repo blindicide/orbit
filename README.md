@@ -154,6 +154,15 @@ by the decoder when available. Guest stdout and stderr are included in the repor
 (hex in JSON), not mixed into the diagnostic stream. A runtime failure returns 2;
 otherwise the command returns the guest's exit status. Use ordinary `run` for timing.
 
+`python3 -m orbit explain PROGRAM --predict-branches --json` scores two predictors
+on committed guest conditional branches: a static backward-taken/forward-not-taken
+rule (including self-loops as taken), and a two-bit saturating counter per guest
+branch address, starting weakly not taken on each run. JSON includes total and
+per-address miss counts. Branches whose target is also their fallthrough are
+counted separately because their direction can't be inferred from the next PC.
+This is a shadow predictor: it neither executes speculatively nor speeds up the
+guest or measures the host CPU's branch predictor.
+
 ## Optional Rust execution engine
 
 Python is still the default and the correctness reference. On Linux x86-64 with
