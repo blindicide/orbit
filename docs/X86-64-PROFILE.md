@@ -90,10 +90,11 @@ instruction counts count only instructions actually executed, not simulated cycl
 ## Supported x86-64 subset
 
 Only explicitly decoded forms are supported; this is not a complete instruction
-family implementation. In particular, ordinary 16-bit guest operands, legacy
-prefixes, FS/GS, LOCK, and repeated/redundant prefixes are not supported.
+family implementation. A single `66` operand-size override (before any REX) is
+accepted for the specified word forms and NOPs below. Other legacy prefixes,
+FS/GS, LOCK, and repeated prefixes are not supported.
 
-- MOV register/immediate/memory: selected 8-, 32-, and 64-bit forms.
+- MOV register/immediate/memory: selected 8-, 16-, 32-, and 64-bit forms.
 - MOVZX (`0F B6`/`0F B7`) and MOVSX (`0F BE`/`0F BF`): byte or word
   register/memory source to 32-/64-bit register destination. Only the byte source
   uses byte-register alias rules: without REX,
@@ -126,15 +127,19 @@ prefixes, FS/GS, LOCK, and repeated/redundant prefixes are not supported.
   for larger masked counts is set to zero. Rotates, memory destinations, 8-/16-bit
   forms, and undocumented group-2 aliases are not decoded.
 - LEA: 32/64-bit; base, SIB index/scale, displacement, RIP-relative addressing.
-- ADD, SUB, CMP, AND, OR, XOR, TEST: selected 8/32/64-bit register, immediate,
-  and memory forms (at most one memory operand).
+- ADD, SUB, CMP, AND, OR, XOR, TEST: selected 8/16/32/64-bit register, immediate,
+  and memory forms (at most one memory operand). A 16-bit register write changes
+  only the low 16 bits; a memory access touches exactly two bytes.
+- INC and DEC (`FE /0,/1`, `FF /0,/1`): 8/16/32/64-bit register and memory
+  destinations, including high-byte register aliases where no REX is present.
+  Update OF, SF, ZF, AF and PF as for addition/subtraction by one, but preserve CF.
 - All 16 Jcc conditions, short and near; all SETcc conditions for supported encodings.
 - All 16 CMOVcc conditions (`0F 40`–`0F 4F`), register source and destination only,
   32-bit or REX.W 64-bit. False preserves the operand-width destination bits; a
   32-bit destination clears bits 63:32 even on false. No flag writes.
 - Short/near direct JMP, near indirect JMP; direct/indirect near CALL and plain RET.
 - 64-bit register PUSH/POP; supported immediate/memory PUSH forms.
-- Single-byte NOP and selected unprefixed 0F 1F NOP forms.
+- `90` and selected `0F 1F /0` NOP forms, optionally with a single `66` prefix.
 - SYSCALL through the minimal Linux environment described below.
 
 No guest division, general multiply coverage, floating point, SIMD, atomics, segment operations,
@@ -149,12 +154,20 @@ executable segments. BSS is zero-filled. Guest instructions may only be fetched
 from executable ELF segments; translated bytes have a separate RX cache region.
 Self-modifying code is unsupported; no cache invalidation protocol exists yet.
 
-Allocate a 64 KiB RW stack with a minimal argc=0/null argv/null envp/AT_NULL layout.
-Other initial integer registers and status flags start at zero. No complete Linux
-startup ABI, auxiliary vector, libc, filesystem, devices, threads, or signals.
+Allocate a 64 KiB RW stack. The default startup stack is unchanged: argc=0,
+empty argv and envp, and an `AT_NULL` pair. When arguments are provided, the
+16-byte-aligned initial stack holds argc, argv pointers, a null argv terminator,
+a null envp terminator, and an `AT_NULL` pair. Arg strings are NUL-terminated and
+laid out above the pointer table; the argument area is limited to 16 KiB. Other
+initial integer registers and flags start at zero. No complete Linux startup ABI,
+other auxiliary entries, libc, filesystem, devices, threads, or signals.
 
 TRAP 1 invokes the Linux x86-64 syscall shim using guest register conventions:
 
+- read (0): consume from a fixed input buffer on fd 0 (max 1 MiB). Return up to
+  the requested bytes or 0 for EOF or a zero-length request. Other descriptors
+  return EBADF. If the bytes to be copied cannot all be written, return EFAULT
+  without changing memory or consuming input. There is no blocking guest I/O.
 - write (1): capture fd 1/2 output and return the count; EBADF for other descriptors,
   EFAULT for inaccessible buffers. A fully inaccessible range fails as a whole;
   Linux partial-write edge behavior is not modeled.

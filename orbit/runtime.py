@@ -18,8 +18,32 @@ CODE_SIZE = 4 * 1024 * 1024
 STACK_BASE = 0x7fff00000000
 STACK_SIZE = 64 * 1024
 OUTPUT_LIMIT = 1024 * 1024
+INPUT_LIMIT = 1024 * 1024
+ARGV_LIMIT = 16 * 1024  # Strings plus pointer table, well below the stack size.
 MODES = ("reference", "lazy", "optimized")
 MAX_BLOCK_INSTRUCTIONS = 32
+
+
+def initial_stack(memory, argv):
+    top = STACK_BASE + STACK_SIZE
+    if argv is None:
+        return top - 48  # Retain the exact 1.0 initial stack when not opted in.
+    strings, pointers = bytearray(), []
+    for arg in argv:
+        if not isinstance(arg, bytes) or b"\0" in arg:
+            raise OrbitError("guest argv entries must be NUL-free bytes")
+        if len(strings) + len(arg) + 1 + 8 * (len(pointers) + 6) + 15 > ARGV_LIMIT:
+            raise ExecutionLimit("guest argv limit exceeded")
+        pointers.append(len(strings))
+        strings.extend(arg + b"\0")
+    strings_base = top - len(strings)
+    words = [len(pointers), *(strings_base + offset for offset in pointers), 0, 0, 0, 0]
+    table = b"".join(word.to_bytes(8, "little") for word in words)
+    sp = (strings_base - len(table)) & ~15
+    memory.initialize(sp, table)
+    if strings:
+        memory.initialize(strings_base, strings)
+    return sp
 
 
 @dataclass
@@ -74,13 +98,20 @@ class Result:
 
 
 class Runtime:
-    def __init__(self, data, mode="optimized", *, engine="python"):
+    def __init__(self, data, mode="optimized", *, engine="python", argv=None, stdin=b"", observer=None):
         start = perf_counter_ns()
         if mode not in MODES:
             raise OrbitError(f"unknown translation mode {mode!r}")
         self.mode = mode
+        self.observer = observer
         if len(data) > 64 * 1024 * 1024:
             raise OrbitError("ELF file size limit exceeded")
+        if not isinstance(stdin, bytes):
+            raise OrbitError("guest stdin must be bytes")
+        if len(stdin) > INPUT_LIMIT:
+            raise ExecutionLimit("guest stdin limit exceeded")
+        self.stdin = stdin
+        self.stdin_offset = 0
         self.memory = Memory()
         self.image = load_elf(data, self.memory)
         self.memory.map(CODE_BASE, CODE_SIZE, "rx", name="ORBIT code cache")
@@ -89,7 +120,7 @@ class Runtime:
         self.cpu.registers[RIP] = self.image.entry
         # Minimal no-argument stack: argc=0, argv/envp NULL, AT_NULL pair.
         # This is not a complete Linux process startup environment.
-        self.cpu.registers[4] = STACK_BASE + STACK_SIZE - 48
+        self.cpu.registers[4] = initial_stack(self.memory, argv)
         self.cache = {}
         self.translated_ips = set()
         self.pending_flags = None
@@ -144,6 +175,8 @@ class Runtime:
                 self.translated_ips.add(instruction.ip)
                 self.guest_code_bytes += instruction.end - instruction.ip
         self.timings.translation_ns += perf_counter_ns() - start
+        if self.observer is not None:
+            self.observer.translated(self, block)
         return block
 
     def service(self):
@@ -151,6 +184,22 @@ class Runtime:
         number = r[0]
         if number in (60, 231):  # exit, exit_group
             return r[7] & 255
+        if number == 0:  # read from the fixed stdin buffer only
+            fd, address, count = r[7], r[6], r[2]
+            if fd != 0:
+                r[0] = (-9) & MASK64
+                return None
+            end = min(self.stdin_offset + count, len(self.stdin))
+            chunk = self.stdin[self.stdin_offset:end]
+            if chunk:
+                try:
+                    self.memory.write(address, chunk)
+                except MemoryFault:
+                    r[0] = (-14) & MASK64
+                    return None
+            self.stdin_offset = end
+            r[0] = len(chunk)
+            return None
         if number != 1:
             raise OrbitError(f"unsupported Linux x86-64 syscall {number}")
         fd, address, count = r[7], r[6], r[2]
@@ -173,6 +222,10 @@ class Runtime:
             ip = self.cpu.registers[RIP]
             snapshot = self.cpu.registers.copy()
             old_pc = self.cpu.pc
+            block = None
+            observer = self.observer
+            if observer is not None:
+                old_steps = self.cpu.steps
             try:
                 block = self.compile(ip)
                 if len(block.instructions) > 1 and (
@@ -182,6 +235,7 @@ class Runtime:
                     # A budget may interrupt a guest instruction. Keep the old
                     # single-instruction rollback contract instead of speculating
                     # through a multi-instruction block that cannot safely finish.
+                    block = None
                     block = self.compile(ip, single=True)
                 self.cpu.pc = block.base
                 self.memory.begin()
@@ -200,7 +254,11 @@ class Runtime:
                 self.memory.rollback()
                 self.cpu.registers[:] = snapshot
                 self.cpu.pc = old_pc
+                if observer is not None:
+                    observer.failed(self, ip, block, exc, self.cpu.steps - old_steps)
                 raise OrbitError(f"x86 pc {ip:#x}: {exc}") from exc
+            if observer is not None:
+                observer.executed(block, self.cpu.steps - old_steps)
             self.guest_steps += len(block.instructions)
             self.dispatches += 1
             self.flag_evaluations += block.flag_evaluations
@@ -215,7 +273,8 @@ class Runtime:
         raise ExecutionLimit("x86 instruction budget exhausted")
 
 
-def run_binary(data, *, max_guest_steps=100_000, max_orbit_steps=1_000_000, mode="optimized", engine="python"):
+def run_binary(data, *, max_guest_steps=100_000, max_orbit_steps=1_000_000, mode="optimized",
+               engine="python", argv=None, stdin=b""):
     """Total includes loading, cold translation, execution, and dispatcher overhead.
 
     File I/O and Python process startup are deliberately outside this API timer.
@@ -223,7 +282,7 @@ def run_binary(data, *, max_guest_steps=100_000, max_orbit_steps=1_000_000, mode
     """
     start = perf_counter_ns()
     cpu_start = cpu_usage()
-    runtime = Runtime(data, mode, engine=engine)
+    runtime = Runtime(data, mode, engine=engine, argv=argv, stdin=stdin)
     result = runtime.run(max_guest_steps, max_orbit_steps)
     result.pipeline_cpu_time_ns = cpu_delta(cpu_start, cpu_usage())
     result.peak_rss_bytes = peak_rss_bytes()

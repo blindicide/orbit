@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -7,19 +8,29 @@ from .benchmark import STATS_PREFIX, benchmark
 from .cpu import ENGINES
 from .errors import OrbitError
 from .native import CODE_LIMIT, SOURCE_LIMIT, assemble, disassemble, run_native
-from .runtime import MODES, run_binary
+from .runtime import INPUT_LIMIT, MODES, run_binary
+
+
+def guest_options(parser):
+    parser.add_argument("elf", type=Path)
+    parser.add_argument("--max-guest-steps", type=int, default=100_000)
+    parser.add_argument("--max-orbit-steps", type=int, default=1_000_000)
+    parser.add_argument("--mode", choices=MODES, default="optimized")
+    parser.add_argument("--engine", choices=ENGINES, default="python")
+    parser.add_argument("--arg", action="append", default=[], help="append a guest argument (repeatable)")
+    parser.add_argument("--argv0", help="set guest argv[0] (default with --arg: ELF path)")
+    parser.add_argument("--stdin", action="store_true", help="buffer host stdin to EOF (at most 1 MiB)")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="ORBIT interpreter and x86-64 subset translator")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="translate and run a supported static x86-64 ELF")
-    run.add_argument("elf", type=Path)
+    guest_options(run)
     run.add_argument("--stats-json", action="store_true", help="append a machine-readable report to stderr")
-    run.add_argument("--max-guest-steps", type=int, default=100_000)
-    run.add_argument("--max-orbit-steps", type=int, default=1_000_000)
-    run.add_argument("--mode", choices=MODES, default="optimized")
-    run.add_argument("--engine", choices=ENGINES, default="python")
+    inspect = commands.add_parser("explain", help="report guest instructions and executed ORBIT blocks")
+    guest_options(inspect)
+    inspect.add_argument("--json", action="store_true", help="emit a machine-readable report")
     bench = commands.add_parser("bench", help="measure repeated fresh-process, cold-cache runs")
     bench.add_argument("elf", type=Path)
     bench.add_argument("--runs", type=int, default=5)
@@ -59,13 +70,25 @@ def main(argv=None):
             else:
                 print(json.dumps(run_native(image, args.max_orbit_steps, engine=args.engine), sort_keys=True))
             return 0
-        if args.command == "run":
+        if args.command in ("run", "explain"):
             if args.elf.stat().st_size > 64 * 1024 * 1024:
                 raise OrbitError("ELF file size limit exceeded")
             if args.max_guest_steps < 1 or args.max_orbit_steps < 1:
                 raise OrbitError("instruction budgets must be positive")
-            result = run_binary(args.elf.read_bytes(), max_guest_steps=args.max_guest_steps,
-                                 max_orbit_steps=args.max_orbit_steps, mode=args.mode, engine=args.engine)
+            argv = None
+            if args.arg or args.argv0 is not None:
+                argv = [os.fsencode(args.elf if args.argv0 is None else args.argv0), *map(os.fsencode, args.arg)]
+            stdin = sys.stdin.buffer.read(INPUT_LIMIT + 1) if args.stdin else b""
+            options = dict(max_guest_steps=args.max_guest_steps, max_orbit_steps=args.max_orbit_steps,
+                           mode=args.mode, engine=args.engine, argv=argv, stdin=stdin)
+            data = args.elf.read_bytes()
+            if args.command == "explain":
+                from .explain import explain, render
+
+                report = explain(data, **options)
+                print(json.dumps(report) if args.json else render(report))
+                return 2 if report["failure"] is not None else report["exit_code"]
+            result = run_binary(data, **options)
             sys.stdout.buffer.write(result.stdout)
             sys.stderr.buffer.write(result.stderr)
             if args.stats_json:
