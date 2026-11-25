@@ -3,7 +3,7 @@
 **Objectively Reduced Binary Instruction Table** — a theoretical modern 64-bit
 CPU, validated through emulation and an x86-64 software translation layer.
 
-ORBIT **1.1.0** retains the [frozen 1.0 scalar ISA](docs/ISA-1.0.md) and comes with a native assembler,
+ORBIT **1.2.0** retains the [frozen 1.0 scalar ISA](docs/ISA-1.0.md) and comes with a native assembler,
 disassembler, and interpreter. Separately, existing GCC/Clang can compile supported
 freestanding guests to x86-64. The translator emits actual
 ORBIT instruction bytes, and the reference interpreter executes those bytes.
@@ -102,6 +102,30 @@ Expected bytes: `4b 07 00 00` (1867 in little-endian), guest exit status 0. The
 tuning option is retained for reproducing the original fixture bytes. ORBIT 1.1
 supports `INC` and tests this fixture with both compilers without that tuning.
 
+### Build a freestanding C program
+
+On Linux x86-64, `orbit cc` uses GCC (default) or Clang to build one or more C
+sources into a static ELF. Use `orbit` in place of `python3 -m orbit` if installed.
+
+```sh
+python3 -m orbit cc --compiler gcc -O2 examples/stats.c -o /tmp/orbit-stats
+printf '%s\n' '-5 +20 4 -7' | python3 -m orbit run --stdin /tmp/orbit-stats
+```
+
+The example prints `count=4`, `min=-7`, `max=20`, and `avg=3` on separate lines.
+It reads up to 65,536 signed 32-bit decimal integers separated by ASCII whitespace
+(large runs need higher instruction budgets). It uses an exact sum and rounds
+the average toward zero. Empty input prints `count=0`; invalid input reports an
+error and exits 1. The same ELF runs directly on Linux x86-64 or with `--engine rust`.
+
+The startup shim calls `int main(int argc, char **argv)` and uses the return
+value as the exit status. `#include "orbit.h"` provides `puts()` (0 on success,
+-1 on error), `orbit_getchar()` (a byte, `ORBIT_EOF`, or `ORBIT_IO_ERROR`), and
+`orbit_write()` for stdout or stderr. This is not a libc or general C toolchain:
+there is no dynamic linking, and programs must stay within the documented
+[guest instruction profile](docs/X86-64-PROFILE.md). For example, runtime
+integer division with 32-bit operands is supported, but 64-bit division is not.
+
 ### Arguments, stdin, and translation diagnostics
 
 The freestanding [byte filter](examples/filter.c) removes a byte named by its
@@ -160,7 +184,7 @@ and translated output against independent oracles, and saves process times,
 pipeline phases, instruction counts, and source hashes locally:
 
 ```sh
-python3 -B tools/bench_release.py v1.0.0 --output results/release-v1.1.0-NEW
+python3 -B tools/bench_release.py v1.1.0 --output results/release-v1.2.0-NEW
 ```
 
 The release benchmark is a quick regression check, not a replacement for the

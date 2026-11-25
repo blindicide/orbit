@@ -3,6 +3,14 @@
 This index points to local archives. Generated campaigns, binaries, and wheels
 are kept outside Git; the linked archives are not present in a fresh checkout.
 
+[ORBIT 1.2.0 versus 1.1.0](release-v1.2.0-20261125T083919Z/comparison.md)
+
+24 measured fresh-process runs. Branch lowering reduces ORBIT steps by 8.1% on
+`mix64` and 6.3% on `stream`, with no change to the x86 instruction counts.
+
+- [Before/after `stream` block profiles](profile-v1.2.0-20261125T083910Z/comparison.txt)
+- [Offline-built 1.2.0 wheel](wheel-v1.2.0-20261125T083910Z/orbit_isa-1.2.0-py3-none-any.whl)
+
 [Rust execution loop versus Python](campaign-20261125T065822572601357Z/NOTES.md)
 
 Five scalar guests and 50 measured fresh-process runs, with byte-for-byte

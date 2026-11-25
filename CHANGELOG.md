@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0
+
+- Add `orbit cc`, a freestanding Linux x86-64 starter workflow, and a stats
+  demo.
+- Extend the x86-64 guest profile with 32-bit `DIV`/`IDIV`, `CDQ`, `CDQE`,
+  and 32-/64-bit `NEG`; the native ORBIT ISA is unchanged.
+- Lower single-flag guest branches directly on the saved flag, reducing
+  executed ORBIT instructions.
+
 ## 1.1.0
 
 - Add `orbit explain` text and JSON listings of translated blocks with execution

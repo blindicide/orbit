@@ -25,6 +25,11 @@ def guest_options(parser):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="ORBIT interpreter and x86-64 subset translator")
     commands = parser.add_subparsers(dest="command", required=True)
+    cc = commands.add_parser("cc", help="build a static x86-64 ELF with the freestanding C starter kit")
+    cc.add_argument("sources", type=Path, nargs="+", metavar="C_SOURCE")
+    cc.add_argument("-o", "--output", type=Path, required=True)
+    cc.add_argument("--compiler", choices=("gcc", "clang"), default="gcc")
+    cc.add_argument("-O", choices=("1", "2"), default="2", help="optimization level (default: 2)")
     run = commands.add_parser("run", help="translate and run a supported static x86-64 ELF")
     guest_options(run)
     run.add_argument("--stats-json", action="store_true", help="append a machine-readable report to stderr")
@@ -51,6 +56,11 @@ def main(argv=None):
     native.add_argument("--engine", choices=ENGINES, default="python")
     args = parser.parse_args(argv)
     try:
+        if args.command == "cc":
+            from .cbuild import build_c
+
+            build_c(args.sources, args.output, args.compiler, args.O)
+            return 0
         if args.command == "asm":
             with args.source.open("rb") as stream:
                 source = stream.read(SOURCE_LIMIT + 1)

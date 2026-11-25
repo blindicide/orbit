@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "orbit-isa"
-version = "1.1.0"
+version = "1.2.0"
 description = "ORBIT scalar ISA tools and x86-64 subset translator"
 requires-python = ">=3.11"
 
@@ -13,3 +13,6 @@ orbit = "orbit.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["orbit*"]
+
+[tool.setuptools.package-data]
+orbit = ["c/orbit.h", "c/io.c", "c/start.S"]
