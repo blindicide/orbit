@@ -37,7 +37,7 @@ class DecoderTests(unittest.TestCase):
         self.assertEqual(self.decode(bytes.fromhex("40 b4 12")).destination, Reg(4))
 
     def test_unsupported_and_truncated(self):
-        for code in (b"\x0f\x0b", b"\xf0\x01\x00", b"\x66\x89\xc0", b"\xb8\x01"):
+        for code in (b"\x0f\x0b", b"\xf0\x01\x00", b"\x66\x0f\xaf\xc0", b"\x66\xb8\x01", b"\xb8\x01"):
             with self.subTest(code=code), self.assertRaises(DecodeError):
                 self.decode(code)
 

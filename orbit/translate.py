@@ -59,7 +59,12 @@ def read(b, operand, destination, width, end):
 
 def write(b, operand, source, width, end, address_ready=False):
     if isinstance(operand, Reg):
-        if width == 8:
+        if width == 16:
+            b.constant(20, ~0xffff)
+            b.emit(Op.AND, 19, operand.index, 20)
+            b.emit(Op.MOV, 21, source, width=16)
+            b.emit(Op.OR, operand.index, 19, 21)
+        elif width == 8:
             # x86 partial writes are translated explicitly; native ORBIT has none.
             b.constant(20, ~(255 << operand.offset))
             b.emit(Op.AND, 19, operand.index, 20)
@@ -195,12 +200,13 @@ def flags(b, name, width):
     b.emit(Op.EQ, ZF, 18, 19, width)
     b.constant(19, width - 1)
     b.emit(Op.SHR, SF, 18, 19, width)
-    if name in ("add", "sub", "cmp"):
-        b.emit(Op.LTU, CF, 18 if name == "add" else 16,
-               16 if name == "add" else 17, width)
+    if name in ("add", "sub", "cmp", "inc", "dec"):
+        addition = name in ("add", "inc")
+        if name not in ("inc", "dec"):
+            b.emit(Op.LTU, CF, 18 if addition else 16, 16 if addition else 17, width)
         b.emit(Op.XOR, 19, 16, 17, width)
         b.emit(Op.XOR, 20, 16, 18, width)
-        if name == "add":
+        if addition:
             b.constant(21, (1 << width) - 1)
             b.emit(Op.XOR, 19, 19, 21, width)
         b.emit(Op.AND, 19, 19, 20, width)
@@ -283,12 +289,13 @@ def translate(instruction, native_base):
     elif name == "lea":
         address(b, i.source, i.end)
         write(b, i.destination, 22, width, i.end)
-    elif name in ("add", "sub", "cmp", "and", "or", "xor", "test"):
+    elif name in ("add", "sub", "cmp", "and", "or", "xor", "test", "inc", "dec"):
         read(b, i.destination, 16, width, i.end)
         read(b, i.source, 17, width, i.end)
         # At most one operand is memory. Preserve its address in r22 through flags.
         operation = {"add": Op.ADD, "sub": Op.SUB, "cmp": Op.SUB,
-                     "and": Op.AND, "test": Op.AND, "or": Op.OR, "xor": Op.XOR}[name]
+                     "and": Op.AND, "test": Op.AND, "or": Op.OR, "xor": Op.XOR,
+                     "inc": Op.ADD, "dec": Op.SUB}[name]
         b.emit(operation, 18, 16, 17, width)
         flags(b, name, width)
         if name not in ("cmp", "test"):

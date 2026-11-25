@@ -13,10 +13,12 @@ from .translate import (AF, CF, OF, PF, RIP, SF, SYSCALL, YIELD, ZF,
                         read, shift, shift_count, shift_flag, shift_flags, write)
 from .x86 import Address
 
-WRITERS = {"add", "sub", "cmp", "and", "or", "xor", "test", "imul"} | SHIFTS.keys()
+PARTIAL_WRITERS = {"inc", "dec"}
+WRITERS = {"add", "sub", "cmp", "and", "or", "xor", "test", "imul"} | SHIFTS.keys() | PARTIAL_WRITERS
 READERS = {"jcc", "setcc", "cmovcc", "syscall"}
 TERMINATORS = {"jcc", "jmp", "call", "ret", "syscall"}
 LAZY_LEFT, LAZY_RIGHT, LAZY_RESULT = 24, 25, 26
+SAVED_CARRY = 31
 
 
 @dataclass(frozen=True)
@@ -71,7 +73,7 @@ def emit_flag(b, source, flag, destination):
         else:
             raise ValueError("unknown guest status flag")
         return
-    arithmetic = source.operation in ("add", "sub")
+    arithmetic = source.operation in ("add", "sub", "inc", "dec")
     if flag == ZF:
         b.constant(19, 0)
         b.emit(Op.EQ, destination, result, 19, width)
@@ -79,7 +81,9 @@ def emit_flag(b, source, flag, destination):
         b.constant(19, width - 1)
         b.emit(Op.SHR, destination, result, 19, width)
     elif flag == CF:
-        if arithmetic:
+        if source.operation in PARTIAL_WRITERS:
+            b.emit(Op.MOV, destination, SAVED_CARRY)
+        elif arithmetic:
             b.emit(Op.LTU, destination, result if source.operation == "add" else a,
                    a if source.operation == "add" else other, width)
         else:
@@ -88,7 +92,7 @@ def emit_flag(b, source, flag, destination):
         if arithmetic:
             b.emit(Op.XOR, 19, a, other, width)
             b.emit(Op.XOR, 20, a, result, width)
-            if source.operation == "add":
+            if source.operation in ("add", "inc"):
                 b.constant(21, (1 << width) - 1)
                 b.emit(Op.XOR, 19, 19, 21, width)
             b.emit(Op.AND, 19, 19, 20, width)
@@ -166,7 +170,9 @@ def make_explicit(b, source):
         return len(STATUS)
     # The zero path doesn't need this shift's inputs/result anymore. Stage all
     # values outside r24..r29 to avoid destroying pending inputs or cached flags.
-    stages = (16, 17, 18, 22, 23, 31)
+    # Status order starts with CF and ends with OF. Only overwrite the saved
+    # carry (r31) after its value has already been staged in r16.
+    stages = (16, 17, 18, 22, 23, SAVED_CARRY)
     evaluations = 0
     for flag, reg in zip(STATUS, stages):
         if flag in source.cached:
@@ -207,8 +213,9 @@ def live_flag_writers(instructions):
         if writes_flags(i):
             if live:
                 result.add(index)
-            if name not in SHIFTS or shift_count(i) is not None:
-                live = False  # A CL shift may instead pass all input flags through.
+            # INC/DEC inherit carry; a CL shift may pass all input flags through.
+            if name not in PARTIAL_WRITERS and (name not in SHIFTS or shift_count(i) is not None):
+                live = False
         if name in READERS:
             live = True
     return result
@@ -248,13 +255,27 @@ def translate_block(instructions, native_base, incoming_flags):
                         b.emit(Op.MOV, destination, source)
                     pending = FlagSource(name, width)
         elif name in WRITERS:
+            if name in PARTIAL_WRITERS and index in live:
+                # Snapshot the incoming carry independently of the pending
+                # operands. Do it before reading the new operands into scratch.
+                if pending is None:
+                    b.constant(SAVED_CARRY, 0)
+                elif pending == EXPLICIT:
+                    b.emit(Op.MOV, SAVED_CARRY, CF)
+                elif pending.operation not in PARTIAL_WRITERS:
+                    if CF in pending.cached:
+                        b.emit(Op.MOV, SAVED_CARRY, 27 + pending.cached.index(CF))
+                    else:
+                        emit_flag(b, pending, CF, SAVED_CARRY)
+                        evaluations += 1
             if name == "imul":
                 multiply(b, i)
             else:
                 read(b, i.destination, 16, width, i.end)
                 read(b, i.source, 17, width, i.end)
                 operation = {"add": Op.ADD, "sub": Op.SUB, "cmp": Op.SUB, "and": Op.AND,
-                             "test": Op.AND, "or": Op.OR, "xor": Op.XOR}[name]
+                             "test": Op.AND, "or": Op.OR, "xor": Op.XOR,
+                             "inc": Op.ADD, "dec": Op.SUB}[name]
                 b.emit(operation, 18, 16, 17, width)
             if index in live:
                 for destination, source in ((LAZY_LEFT, 16), (LAZY_RIGHT, 17), (LAZY_RESULT, 18)):

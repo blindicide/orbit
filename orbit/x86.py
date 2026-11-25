@@ -92,12 +92,21 @@ def modrm(reader, rex):
 def decode_x86(fetch, ip):
     r = Reader(fetch, ip)
     opcode = r.byte()
+    word_prefix = opcode == 0x66
+    if word_prefix:
+        opcode = r.byte()
     rex = 0
     has_rex = 0x40 <= opcode <= 0x4f
     if has_rex:
         rex = opcode & 15
         opcode = r.byte()
-    width = 64 if rex & 8 else 32
+    width = 64 if rex & 8 else 16 if word_prefix else 32
+    if word_prefix and not (0xb8 <= opcode <= 0xbf or opcode in (
+        0x01, 0x03, 0x09, 0x0b, 0x21, 0x23, 0x29, 0x2b, 0x31, 0x33, 0x39, 0x3b,
+        0x85, 0x89, 0x8b, 0xc7, 0x81, 0x83, 0x05, 0x0d, 0x25, 0x2d, 0x35, 0x3d,
+        0xa9, 0xf7, 0xff, 0x90, 0x0f,
+    )):
+        raise DecodeError(f"unsupported x86 opcode with 66 prefix: {opcode:02x}")
 
     def byte_operand(operand):
         if isinstance(operand, Reg) and not has_rex and 4 <= operand.index <= 7:
@@ -111,7 +120,7 @@ def decode_x86(fetch, ip):
 
     if 0xb8 <= opcode <= 0xbf:
         dest = Reg(opcode - 0xb8 + (8 if rex & 1 else 0))
-        return ins("mov", dest, Imm(r.integer(8 if width == 64 else 4)))
+        return ins("mov", dest, Imm(r.integer(width // 8)))
     if 0xb0 <= opcode <= 0xb7:
         dest = byte_operand(Reg(opcode - 0xb0 + (8 if rex & 1 else 0)))
         return ins("mov", dest, Imm(r.byte()), bits=8)
@@ -137,7 +146,7 @@ def decode_x86(fetch, ip):
             raise DecodeError("unsupported C7 opcode extension")
         if opcode == 0xc6:
             return ins("mov", byte_operand(rm), Imm(r.byte()), bits=8)
-        return ins("mov", rm, Imm(r.integer(4, signed=width == 64)))
+        return ins("mov", rm, Imm(r.integer(min(width // 8, 4), signed=width == 64)))
     binary = {
         0x01: "add", 0x03: "add", 0x09: "or", 0x0b: "or",
         0x21: "and", 0x23: "and", 0x29: "sub", 0x2b: "sub",
@@ -162,12 +171,12 @@ def decode_x86(fetch, ip):
         names = {0: "add", 1: "or", 4: "and", 5: "sub", 6: "xor", 7: "cmp"}
         if group not in names:
             raise DecodeError("unsupported arithmetic opcode extension")
-        immediate = r.integer(1 if opcode in (0x80, 0x83) else 4, signed=True)
+        immediate = r.integer(1 if opcode in (0x80, 0x83) else min(width // 8, 4), signed=True)
         return ins(names[group], byte_operand(rm) if opcode == 0x80 else rm,
                    Imm(immediate), bits=8 if opcode == 0x80 else width)
     accumulator = {0x05: "add", 0x0d: "or", 0x25: "and", 0x2d: "sub", 0x35: "xor", 0x3d: "cmp", 0xa9: "test"}
     if opcode in accumulator:
-        return ins(accumulator[opcode], Reg(0), Imm(r.integer(4, signed=True)))
+        return ins(accumulator[opcode], Reg(0), Imm(r.integer(min(width // 8, 4), signed=True)))
     byte_accumulator = {0x04: "add", 0x0c: "or", 0x24: "and", 0x2c: "sub", 0x34: "xor", 0x3c: "cmp", 0xa8: "test"}
     if opcode in byte_accumulator:
         return ins(byte_accumulator[opcode], Reg(0), Imm(r.byte()), bits=8)
@@ -177,16 +186,19 @@ def decode_x86(fetch, ip):
             raise DecodeError("only TEST is supported in the F7 group")
         if opcode == 0xf6:
             return ins("test", byte_operand(rm), Imm(r.byte()), bits=8)
-        return ins("test", rm, Imm(r.integer(4, signed=True)))
+        return ins("test", rm, Imm(r.integer(min(width // 8, 4), signed=True)))
     if 0x70 <= opcode <= 0x7f:
         displacement = r.integer(1, signed=True)
         return ins("jcc", target=(r.ip + displacement) & MASK64, condition=opcode & 15)
     if opcode in (0xe9, 0xeb, 0xe8):
         displacement = r.integer(1 if opcode == 0xeb else 4, signed=True)
         return ins("call" if opcode == 0xe8 else "jmp", target=(r.ip + displacement) & MASK64)
-    if opcode == 0xff:
+    if opcode in (0xfe, 0xff):
         _, rm, group = modrm(r, rex)
-        if group not in (2, 4, 6):
+        if group in (0, 1):
+            return ins("inc" if group == 0 else "dec", byte_operand(rm) if opcode == 0xfe else rm,
+                       Imm(1), bits=8 if opcode == 0xfe else width)
+        if opcode == 0xfe or word_prefix or group not in (2, 4, 6):
             raise DecodeError("unsupported FF opcode extension")
         return ins({2: "call", 4: "jmp", 6: "push"}[group], source=rm, bits=64)
     if 0x50 <= opcode <= 0x57:
@@ -214,6 +226,8 @@ def decode_x86(fetch, ip):
         return ins("nop")
     if opcode == 0x0f:
         second = r.byte()
+        if word_prefix and second != 0x1f:
+            raise DecodeError(f"unsupported x86 opcode with 66 prefix: 0f {second:02x}")
         if second in (0xb6, 0xb7, 0xbe, 0xbf):
             reg, rm, _ = modrm(r, rex)
             bits = 16 if second & 1 else 8
