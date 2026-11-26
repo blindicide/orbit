@@ -134,3 +134,8 @@ measure software execution, not hardware cycles.
 | [x86-64 guest profile](docs/X86-64-PROFILE.md) | Supported instructions, translation modes, and runtime limits |
 | [Architecture](ARCHITECTURE.md) | Design goals and tradeoffs |
 | [Changelog](CHANGELOG.md) and [plans](docs/plans/) | Released and proposed changes |
+
+## License
+
+[All rights reserved](LICENSE). The source is publicly viewable, but ORBIT is
+not open-source software.
