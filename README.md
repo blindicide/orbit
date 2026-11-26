@@ -11,9 +11,9 @@ packages. An optional Rust engine runs the same bytecode. There is no JIT, and
 translated arithmetic is executed by the ORBIT interpreter, not by running the
 guest on the host CPU.
 
-> **Status:** These examples are for the development branch. ORBIT-SXS,
-> `trace`, and the `wc` demo are [unreleased](CHANGELOG.md#unreleased). The
-> latest version tag is `v1.3.0`; the base ISA encodings are unchanged.
+> **Status:** These examples include [v1.4.0 features](CHANGELOG.md#140),
+> including ORBIT-SXS, `trace`, and the `wc` demo. The base ISA encodings are
+> unchanged.
 
 ## Quickstart
 

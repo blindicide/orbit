@@ -38,13 +38,14 @@ raw reports alongside `comparison.md`. The output directory must be new.
 
 Before tagging a version bump, run the short release check. It needs Git history
 with the previous version tag and a Rust toolchain; it builds both versions' Rust
-libraries offline. The candidate is the current source tree.
+libraries offline. The v1.4.0 release check compared against v1.3.0; this example
+shows the baseline for the next release. The candidate is the current source tree.
 
 ```sh
-python3 -B tools/bench_release.py v1.3.0 --rounds 3 --output results/release-check
+python3 -B tools/bench_release.py v1.4.0 --rounds 3 --output results/release-check
 ```
 
-Replace `v1.3.0` with the actual previous tag for a future release, and use a new
+Replace `v1.4.0` with the actual previous tag for a future release, and use a new
 output path on each run. [`bench_release.py`](../tools/bench_release.py) checks
 two scalar workloads against independent oracles and records three alternating,
 paired fresh-process samples per engine after warmup. Treat small timing changes

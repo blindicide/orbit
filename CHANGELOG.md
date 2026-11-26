@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
 
 - Add `orbit trace` with bounded committed x86 history, register changes, and
   precise fault locations. `trace` and `explain` resolve ELF function symbols
